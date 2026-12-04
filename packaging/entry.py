@@ -4,6 +4,38 @@ import traceback
 from pathlib import Path
 
 
+class _NullStream:
+    def write(self, *_args, **_kwargs):
+        return 0
+
+    def flush(self):
+        return None
+
+    def isatty(self):
+        return False
+
+    def fileno(self):
+        raise OSError("no fileno")
+
+    def readable(self):
+        return False
+
+    def writable(self):
+        return True
+
+    def seekable(self):
+        return False
+
+
+def _ensure_stdio():
+    # Windowed PyInstaller builds leave stdout/stderr as None on Windows.
+    # uvicorn colourized logging calls isatty() and crashes without this.
+    if sys.stdout is None:
+        sys.stdout = _NullStream()
+    if sys.stderr is None:
+        sys.stderr = _NullStream()
+
+
 def _report_crash(exc: BaseException) -> None:
     text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
     log_path = Path(sys.executable).resolve().with_name("WowCursor-error.log")
@@ -26,6 +58,7 @@ def _report_crash(exc: BaseException) -> None:
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
+    _ensure_stdio()
     try:
         from wowcursor.app import main
         main()

@@ -150,7 +150,32 @@ def main():
     app = create_app(relay, secrets.token_hex(32))
     sock = listener_socket("127.0.0.1", args.port)
     url = f"http://127.0.0.1:{sock.getsockname()[1]}"
-    config = uvicorn.Config(app, log_level="warning", access_log=False, timeout_graceful_shutdown=2)
+    # Avoid uvicorn ColourizedFormatter, which crashes when stdout is None
+    # in windowed PyInstaller builds on Windows.
+    log_config = {
+        "version": 1,
+        "disable_existing_loggers": False,
+        "formatters": {
+            "default": {"format": "%(levelname)s: %(message)s"},
+            "access": {"format": "%(levelname)s: %(message)s"},
+        },
+        "handlers": {
+            "default": {"class": "logging.NullHandler"},
+            "access": {"class": "logging.NullHandler"},
+        },
+        "loggers": {
+            "uvicorn": {"handlers": ["default"], "level": "WARNING"},
+            "uvicorn.error": {"handlers": ["default"], "level": "WARNING", "propagate": False},
+            "uvicorn.access": {"handlers": ["access"], "level": "WARNING", "propagate": False},
+        },
+    }
+    config = uvicorn.Config(
+        app,
+        log_level="warning",
+        access_log=False,
+        log_config=log_config,
+        timeout_graceful_shutdown=2,
+    )
     server = uvicorn.Server(config)
     if args.preview:
         print(url, flush=True)
