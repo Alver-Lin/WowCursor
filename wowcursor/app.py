@@ -1,0 +1,161 @@
+import asyncio
+from contextlib import asynccontextmanager
+from pathlib import Path
+import platform
+import secrets
+import sys
+from threading import Thread
+import time
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+import uvicorn
+from websockets.exceptions import ConnectionClosed, WebSocketException
+
+from .platforms import create_device
+from .relay import PORT, Relay, listener_socket, local_addresses
+
+
+UI = Path(__file__).parent / "ui"
+
+
+class HostRequest(BaseModel):
+    port: int = Field(default=PORT, ge=1, le=65535)
+    edge: str = "right"
+
+
+class JoinRequest(BaseModel):
+    address: str = Field(max_length=255)
+    pairing: str = Field(max_length=160)
+
+
+class LayoutRequest(BaseModel):
+    edge: str
+    offset: int = Field(strict=True, ge=-32767, le=32767)
+    session: str = Field(min_length=16, max_length=16)
+
+
+def create_app(relay, local_token):
+    @asynccontextmanager
+    async def lifetime(_app):
+        yield
+        await relay.stop()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifetime)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
+    addresses = local_addresses()
+    platform_name = {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, platform.system())
+    try:
+        screen = relay.device_factory().screen()
+        local_screen = {"width": screen.width, "height": screen.height}
+    except (RuntimeError, OSError):
+        local_screen = None
+    app.mount("/assets", StaticFiles(directory=UI), name="assets")
+
+    def state():
+        status = relay.status()
+        return {**status, "os": status["os"] or platform_name, "addresses": addresses,
+                "screen": status["screen"] or local_screen}
+
+    @app.middleware("http")
+    async def local_only(request: Request, call_next):
+        if request.url.path.startswith("/api/") and request.headers.get("X-WowCursor-Local") != local_token:
+            from fastapi.responses import JSONResponse
+            return JSONResponse({"detail": "仅限本机客户端访问。"}, status_code=403)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Content-Security-Policy"] = "default-src 'self'; object-src 'none'; frame-ancestors 'none'"
+        return response
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index():
+        return (UI / "index.html").read_text(encoding="utf-8").replace("__LOCAL_TOKEN__", local_token)
+
+    @app.get("/api/status")
+    async def status():
+        return state()
+
+    @app.post("/api/host")
+    async def start_host(options: HostRequest):
+        try:
+            await relay.start_host(options.port, options.edge)
+        except (ValueError, RuntimeError) as error:
+            raise HTTPException(400, str(error)) from None
+        except OSError:
+            raise HTTPException(409, "无法启动主控。请检查端口是否被占用，或系统输入权限是否已开启。") from None
+        return state()
+
+    @app.post("/api/join")
+    async def join(options: JoinRequest):
+        try:
+            await relay.start_client(options.address, options.pairing)
+        except (ValueError, RuntimeError) as error:
+            raise HTTPException(400, str(error)) from None
+        except ConnectionClosed as error:
+            code = error.rcvd.code if error.rcvd else None
+            messages = {4401: "配对码不正确，请重新复制。", 4409: "主控已有连接，或输入监听需要重新启动。"}
+            raise HTTPException(409, messages.get(code, "主控提前关闭了连接。")) from None
+        except (OSError, asyncio.TimeoutError, WebSocketException):
+            raise HTTPException(502, "无法连接主控，请检查地址、端口和两台电脑的局域网连接。") from None
+        return state()
+
+    @app.post("/api/layout")
+    async def layout(options: LayoutRequest):
+        try:
+            await relay.update_layout(options.edge, options.offset, options.session)
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from None
+        return state()
+
+    @app.post("/api/stop")
+    async def stop():
+        await relay.stop()
+        return state()
+
+    return app
+
+
+def main():
+    import argparse
+
+    parser = argparse.ArgumentParser(description="WowCursor 桌面键鼠共享客户端")
+    parser.add_argument("--preview", action="store_true", help="仅启动本机网页预览，用于开发和验收")
+    parser.add_argument("--port", type=int, default=0, help="本机界面端口")
+    args = parser.parse_args()
+
+    relay = Relay(create_device)
+    app = create_app(relay, secrets.token_hex(32))
+    sock = listener_socket("127.0.0.1", args.port)
+    url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+    config = uvicorn.Config(app, log_level="warning", access_log=False, timeout_graceful_shutdown=2)
+    server = uvicorn.Server(config)
+    if args.preview:
+        print(url, flush=True)
+        server.run(sockets=[sock])
+        return
+
+    import webview
+
+    thread = Thread(target=server.run, kwargs={"sockets": [sock]}, name="wowcursor-api", daemon=True)
+    thread.start()
+    try:
+        for _ in range(150):
+            if server.started:
+                break
+            if not thread.is_alive():
+                break
+            time.sleep(0.02)
+        if not server.started:
+            raise RuntimeError("无法启动 WowCursor 本机服务。")
+
+        webview.create_window("WowCursor", url, width=1190, height=650, min_size=(820, 650),
+                              background_color="#f8f0e1", text_select=True)
+        webview.start()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=6)
+        sock.close()
