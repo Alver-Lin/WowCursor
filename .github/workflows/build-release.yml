@@ -21,9 +21,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller
-      - name: Build EXE
-        run: python -m PyInstaller --noconfirm --clean packaging/WowCursor.spec
-      - name: Upload EXE to release
+      - name: Build Windows package
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m PyInstaller --noconfirm --clean packaging/WowCursor.spec
+          # Zip is more download-friendly than a bare .exe on Windows browsers / SmartScreen.
+          powershell -Command "Compress-Archive -Path 'dist/WowCursor' -DestinationPath 'WowCursor-1.0.0-windows-x64.zip' -Force"
+          # Keep a renamed launcher zip entry path clear for users.
+          ls -lh WowCursor-1.0.0-windows-x64.zip
+      - name: Upload Windows zip to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
@@ -33,11 +40,11 @@ jobs:
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
             TAG="v1.0.0"
           fi
-          cp dist/WowCursor.exe "WowCursor-1.0.0-windows-x64.exe"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "WowCursor-1.0.0-windows-x64.exe" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release delete-asset "$TAG" "WowCursor-1.0.0-windows-x64.exe" --repo "$GITHUB_REPOSITORY" --yes || true
+            gh release upload "$TAG" "WowCursor-1.0.0-windows-x64.zip" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" "WowCursor-1.0.0-windows-x64.exe" --repo "$GITHUB_REPOSITORY" --title "WowCursor ${TAG#v}" --generate-notes
+            gh release create "$TAG" "WowCursor-1.0.0-windows-x64.zip" --repo "$GITHUB_REPOSITORY" --title "WowCursor ${TAG#v}" --generate-notes
           fi
 
   build-macos:
