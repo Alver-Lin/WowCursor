@@ -1,8 +1,11 @@
 import asyncio
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
 import platform
 import secrets
+import shutil
+import subprocess
 import sys
 from threading import Thread
 import time
@@ -182,8 +185,6 @@ def main():
         server.run(sockets=[sock])
         return
 
-    import webview
-
     thread = Thread(target=server.run, kwargs={"sockets": [sock]}, name="wowcursor-api", daemon=True)
     thread.start()
     try:
@@ -195,11 +196,59 @@ def main():
             time.sleep(0.02)
         if not server.started:
             raise RuntimeError("无法启动 WowCursor 本机服务。")
-
-        webview.create_window("WowCursor", url, width=1190, height=650, min_size=(820, 650),
-                              background_color="#f8f0e1", text_select=True)
-        webview.start()
+        _open_desktop_ui(url)
     finally:
         server.should_exit = True
         thread.join(timeout=6)
         sock.close()
+
+
+def _first_existing(*paths):
+    for path in paths:
+        if path and Path(path).is_file():
+            return str(path)
+    return None
+
+
+def _windows_browser():
+    local = os.environ.get("LOCALAPPDATA", "")
+    program_files = os.environ.get("PROGRAMFILES", r"C:\Program Files")
+    program_files_x86 = os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")
+    return _first_existing(
+        shutil.which("msedge"),
+        f"{program_files_x86}\\Microsoft\\Edge\\Application\\msedge.exe",
+        f"{program_files}\\Microsoft\\Edge\\Application\\msedge.exe",
+        f"{local}\\Microsoft\\Edge\\Application\\msedge.exe",
+        shutil.which("chrome"),
+        f"{program_files}\\Google\\Chrome\\Application\\chrome.exe",
+        f"{program_files_x86}\\Google\\Chrome\\Application\\chrome.exe",
+        f"{local}\\Google\\Chrome\\Application\\chrome.exe",
+    )
+
+
+def _open_desktop_ui(url):
+    # Frozen Windows builds skip pythonnet/pywebview: ZIP downloads get Mark of
+    # the Web, which blocks Python.Runtime.dll and crashes clr import.
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        browser = _windows_browser()
+        if not browser:
+            raise RuntimeError("未找到 Microsoft Edge 或 Chrome，请安装后重试。")
+        process = subprocess.Popen(
+            [browser, f"--app={url}", "--window-size=1190,650", "--disable-features=TranslateUI"],
+            close_fds=True,
+        )
+        process.wait()
+        return
+
+    import webview
+
+    webview.create_window(
+        "WowCursor",
+        url,
+        width=1190,
+        height=650,
+        min_size=(820, 650),
+        background_color="#f8f0e1",
+        text_select=True,
+    )
+    webview.start()

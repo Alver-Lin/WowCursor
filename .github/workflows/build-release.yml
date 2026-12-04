@@ -33,8 +33,8 @@ jobs:
           test -f dist/WowCursor/_internal/ui/index.html || test -f dist/WowCursor/ui/index.html
           cat > dist/WowCursor/使用说明.txt <<'EOF'
           1. 请先完整解压本文件夹，不要直接在压缩包里运行。
-          2. 双击 WowCursor.exe 启动。
-          3. 需要 Microsoft Edge WebView2 Runtime（Win10/11 通常已自带）。
+          2. 双击 WowCursor.exe 启动（会用 Edge/Chrome 应用窗口打开界面）。
+          3. 需要已安装 Microsoft Edge 或 Google Chrome。
           4. 若启动失败，同目录会生成 WowCursor-error.log，把该文件发回便于排查。
           EOF
           powershell -Command "Compress-Archive -Path 'dist/WowCursor' -DestinationPath 'WowCursor-1.0.0-windows-x64.zip' -Force"
