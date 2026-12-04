@@ -19,7 +19,13 @@ from .platforms import create_device
 from .relay import PORT, Relay, listener_socket, local_addresses
 
 
-UI = Path(__file__).parent / "ui"
+def _ui_dir() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS) / "ui"
+    return Path(__file__).parent / "ui"
+
+
+UI = _ui_dir()
 
 
 class HostRequest(BaseModel):

@@ -1,0 +1,84 @@
+name: Build release packages
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+      - name: Build EXE
+        run: python -m PyInstaller --noconfirm --clean packaging/WowCursor.spec
+      - name: Stage artifact
+        shell: bash
+        run: |
+          mkdir -p dist/upload
+          cp dist/WowCursor.exe dist/upload/WowCursor-1.0.0-windows-x64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wowcursor-windows-exe
+          path: dist/upload/WowCursor-1.0.0-windows-x64.exe
+
+  build-macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+      - name: Build APP
+        run: python -m PyInstaller --noconfirm --clean packaging/WowCursor.spec
+      - name: Build DMG
+        run: |
+          mkdir -p dist/upload
+          hdiutil create \
+            -volname "WowCursor" \
+            -srcfolder "dist/WowCursor.app" \
+            -ov -format UDZO \
+            "dist/upload/WowCursor-1.0.0-macOS-arm64.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wowcursor-macos-dmg
+          path: dist/upload/WowCursor-1.0.0-macOS-arm64.dmg
+
+  publish:
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Upload to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="v1.0.0"
+          fi
+          FILES=(artifacts/wowcursor-windows-exe/* artifacts/wowcursor-macos-dmg/*)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --title "WowCursor ${TAG#v}" --generate-notes
+          fi
