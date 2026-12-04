@@ -43,10 +43,20 @@ elif sys.platform == "win32":
         "webview.platforms.edgechromium",
         "webview.platforms.winforms",
         "wowcursor.platforms.windows",
+        "clr",
+        "clr_loader",
+        "pythonnet",
     ]
 
-for package in ("webview", "cryptography", "fastapi", "starlette", "anyio", "websockets"):
-    pkg_datas, pkg_binaries, pkg_hidden = collect_all(package)
+packages = ["webview", "cryptography", "fastapi", "starlette", "anyio", "websockets"]
+if sys.platform == "win32":
+    packages += ["clr_loader", "pythonnet"]
+
+for package in packages:
+    try:
+        pkg_datas, pkg_binaries, pkg_hidden = collect_all(package)
+    except Exception:
+        continue
     datas += pkg_datas
     binaries += pkg_binaries
     hiddenimports += pkg_hidden

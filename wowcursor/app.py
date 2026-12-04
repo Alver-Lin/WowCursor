@@ -20,9 +20,19 @@ from .relay import PORT, Relay, listener_socket, local_addresses
 
 
 def _ui_dir() -> Path:
-    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-        return Path(sys._MEIPASS) / "ui"
-    return Path(__file__).parent / "ui"
+    candidates = []
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        exe_dir = Path(sys.executable).resolve().parent
+        if meipass:
+            candidates.append(Path(meipass) / "ui")
+        candidates.append(exe_dir / "_internal" / "ui")
+        candidates.append(exe_dir / "ui")
+    candidates.append(Path(__file__).resolve().parent / "ui")
+    for path in candidates:
+        if (path / "index.html").is_file():
+            return path
+    return candidates[0]
 
 
 UI = _ui_dir()
@@ -132,6 +142,9 @@ def main():
     parser.add_argument("--preview", action="store_true", help="仅启动本机网页预览，用于开发和验收")
     parser.add_argument("--port", type=int, default=0, help="本机界面端口")
     args = parser.parse_args()
+
+    if not (UI / "index.html").is_file():
+        raise FileNotFoundError(f"找不到界面资源: {UI}")
 
     relay = Relay(create_device)
     app = create_app(relay, secrets.token_hex(32))

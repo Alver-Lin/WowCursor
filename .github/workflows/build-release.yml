@@ -21,14 +21,23 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pyinstaller
+      - name: Verify Windows runtime imports
+        run: |
+          python -c "import webview, clr, fastapi, uvicorn, cryptography; print('ok', webview.__version__)"
       - name: Build Windows package
         shell: bash
         run: |
           set -euo pipefail
           python -m PyInstaller --noconfirm --clean packaging/WowCursor.spec
-          # Zip is more download-friendly than a bare .exe on Windows browsers / SmartScreen.
+          test -f dist/WowCursor/WowCursor.exe
+          test -f dist/WowCursor/_internal/ui/index.html || test -f dist/WowCursor/ui/index.html
+          cat > dist/WowCursor/使用说明.txt <<'EOF'
+          1. 请先完整解压本文件夹，不要直接在压缩包里运行。
+          2. 双击 WowCursor.exe 启动。
+          3. 需要 Microsoft Edge WebView2 Runtime（Win10/11 通常已自带）。
+          4. 若启动失败，同目录会生成 WowCursor-error.log，把该文件发回便于排查。
+          EOF
           powershell -Command "Compress-Archive -Path 'dist/WowCursor' -DestinationPath 'WowCursor-1.0.0-windows-x64.zip' -Force"
-          # Keep a renamed launcher zip entry path clear for users.
           ls -lh WowCursor-1.0.0-windows-x64.zip
       - name: Upload Windows zip to release
         env:
