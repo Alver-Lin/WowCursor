@@ -4,8 +4,9 @@ from pathlib import Path
 import platform
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from backend.clipboard import CHUNK, MAX_BYTES, Clip, ClipboardSession, Incoming, validate_items
+from backend.clipboard import CHUNK, MAX_BYTES, MAX_FILE_BYTES, Clip, ClipboardSession, Incoming, validate_items
 from backend.relay import Relay, listener_socket
 from test_relay import Device, until
 
@@ -127,6 +128,23 @@ class ClipboardRelayTest(unittest.IsolatedAsyncioTestCase):
             board.copy(Clip("text", str(i).encode()))
         await until(lambda: self.boards[0].value == self.boards[1].value)
 
+    async def test_oversized_files_report_error_and_allow_retry(self):
+        sender, receiver = self.boards
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp, "video.mp4")
+            path.write_bytes(b"too large")
+            with patch("backend.clipboard.MAX_FILE_BYTES", 8):
+                sender.copy(Clip("files", [path]))
+                await until(lambda: self.host.status()["clipboard_error"] is not None)
+            self.assertIn("文件传输失败", self.host.status()["clipboard_error"])
+            self.assertIn("1 GiB", self.host.status()["clipboard_error"])
+            self.assertIsNone(receiver.value)
+            self.assertIsNotNone(self.host.peer)
+
+        retry = Clip("text", b"retry")
+        sender.copy(retry)
+        await until(lambda: receiver.value == retry and self.host.status()["clipboard_error"] is None)
+
 
 class ClipboardTransferTest(unittest.IsolatedAsyncioTestCase):
     def test_manifest_validation(self):
@@ -134,9 +152,19 @@ class ClipboardTransferTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 validate_items("files", [{"name": name, "size": 0}])
         with self.assertRaises(ValueError):
-            validate_items("text", [{"size": MAX_BYTES + 1}])
-        with self.assertRaises(ValueError):
             validate_items("files", [{"name": name, "size": 0} for name in ("É", "e\u0301")])
+
+    def test_file_batch_has_a_separate_byte_limit(self):
+        items = [{"name": "video.mp4", "size": MAX_FILE_BYTES - 1}, {"name": "notes.txt", "size": 1}]
+        validate_items("files", items)
+        items[1]["size"] += 1
+        with self.assertRaisesRegex(ValueError, "1 GiB"):
+            Incoming("files", items)
+        for kind in ("text", "png"):
+            with self.subTest(kind=kind):
+                validate_items(kind, [{"size": MAX_BYTES}])
+                with self.assertRaisesRegex(ValueError, "128 MiB"):
+                    Incoming(kind, [{"size": MAX_BYTES + 1}])
 
     def test_incomplete_files_removed(self):
         transfer = Incoming("files", [{"name": "data", "size": CHUNK}])

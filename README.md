@@ -13,8 +13,8 @@ tests/      # 后端测试
 
 ## 安装客户端
 
-- Windows 10/11 x64：运行 `WowCursor-1.0.1-Windows-x64-Setup.exe`，安装后从开始菜单打开 WowCursor。安装包自带 Python。如果电脑缺少 WebView2，安装程序会联网安装。
-- Apple 芯片 Mac：打开 `WowCursor-1.0.1-macOS-arm64.pkg` 安装。安装程序会先清除旧版 WowCursor，再装入「应用程序」。共享键鼠时请给 WowCursor 授权。
+- Windows 10/11 x64：运行 `WowCursor-1.0.2-Windows-x64-Setup.exe`，安装后从开始菜单打开 WowCursor。安装包自带 Python。如果电脑缺少 WebView2，安装程序会联网安装。
+- Apple 芯片 Mac：打开 `WowCursor-1.0.2-macOS-arm64.pkg` 安装。安装程序会先清除旧版 WowCursor，再装入「应用程序」。共享键鼠时请给 WowCursor 授权。
 - 启动异常会写入 Windows 的 `%LOCALAPPDATA%\WowCursor\Logs\startup.log` 或 macOS 的 `~/Library/Logs/WowCursor/startup.log`。
 
 ## 从源码启动
@@ -37,7 +37,9 @@ tests/      # 后端测试
 
 在 Windows 新增键盘映射时，可在 macOS 一栏点击「⌘ Command」，再按字母键。例如按 A 即可录入 ⌘A。
 
-两端都升级并重新连接后，在任一端新复制的文字、截图和本地文件都会同步到另一端。收到文件后，在 Finder 或资源管理器中打开目标文件夹并粘贴。大文件请等连接面板的接收提示消失后再粘贴。粘贴文件前保持接收端 WowCursor 打开。单次最多传输 64 个普通文件，总内容上限为 128 MiB。文件夹可先压缩再复制。若 macOS 弹出剪贴板访问提示，请允许 WowCursor 读取。
+两端都升级并重新连接后，在任一端新复制的文字、截图和本地文件都会同步到另一端。收到文件后，在 Finder 或资源管理器中打开目标文件夹并粘贴。大文件请等连接面板的接收提示消失后再粘贴。粘贴文件前保持接收端 WowCursor 打开。文件夹可先压缩再复制。若 macOS 弹出剪贴板访问提示，请允许 WowCursor 读取。
+
+单次最多传输 64 个普通文件，合计最多 1 GiB。两端都需要支持 1 GiB 才能使用这个额度。与支持剪贴板同步的旧版连接时，普通文件单次合计最多 128 MiB。文字和截图各自的单次同步上限为 128 MiB。
 
 macOS 需要在「系统设置 → 隐私与安全性 → 设备控制和数据访问」打开 WowCursor 的开关。这个开关只对下一次启动生效，打开后要完全退出客户端再重新打开。Windows 用作被控时，输入注入受 Windows 自身的进程权限限制。
 

@@ -5,6 +5,7 @@ import threading
 import Quartz as Q
 
 from ..input import Screen
+from . import InputMonitoringRequired
 from .mac_clipboard import MacClipboard
 from .keys import MAC, MAC_NAMES
 
@@ -89,6 +90,11 @@ def ensure_accessibility():
     return False
 
 
+def input_monitoring_allowed():
+    preflight = getattr(Q, "CGPreflightListenEventAccess", None)
+    return bool(preflight()) if preflight else None
+
+
 @lru_cache(maxsize=1)
 def _allow_background_cursor():
     # The public cursor APIs only affect foreground apps by default.
@@ -140,10 +146,8 @@ class MacDevice:
     def require_permission(self, capture=False):
         if not ensure_accessibility():
             raise RuntimeError(_ACCESS_DENIED)
-        if capture and hasattr(Q, "CGPreflightListenEventAccess") and not Q.CGPreflightListenEventAccess():
-            if hasattr(Q, "CGRequestListenEventAccess"):
-                Q.CGRequestListenEventAccess()
-            raise RuntimeError("请在系统提示里打开设置，打开 WowCursor 的开关后，完全退出并重新打开客户端。")
+        if capture and input_monitoring_allowed() is False:
+            raise InputMonitoringRequired("启动主控需要监听本机键盘和鼠标。")
 
     def start(self, router, fail):
         self.require_permission(capture=True)

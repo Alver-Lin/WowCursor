@@ -2,12 +2,14 @@ import { createLayoutEditor } from "./layout.js";
 
 const $ = (id) => document.getElementById(id);
 const token = document.querySelector('meta[name="wowcursor-local"]').content;
+const helpDialog = $("help");
+const permissionLists = helpDialog.querySelectorAll("[data-os]");
 const KEYMAP_PAGE_SIZE = 5;
 const MOD_LABELS = { Control: "Ctrl", Meta: "⌘", Alt: "Alt", Shift: "Shift" };
 let role = "host";
 let page = "workspace";
 let state = {
-  mode: "idle", addresses: [], port: 24810, edge: "right", os: "macOS",
+  mode: "idle", addresses: [], port: 24810, edge: "right",
   keymap: { mappings: [] },
 };
 let pending = false;
@@ -34,17 +36,20 @@ async function api(path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "请检查填写的连接信息。");
+  if (!response.ok) {
+    const detail = result.detail;
+    const error = new Error(typeof detail === "string" ? detail : detail?.message || "请检查填写的连接信息。");
+    error.code = detail?.code;
+    throw error;
+  }
   return result;
 }
 
-function notice(message = "", isError = false) {
-  for (const id of ["notice", "keymap-notice"]) {
-    const element = $(id);
-    element.textContent = message;
-    element.hidden = !message;
-    element.dataset.error = String(isError);
-  }
+function showNotice(id, message = "", isError = false) {
+  const element = $(id);
+  element.textContent = message;
+  element.hidden = !message;
+  element.dataset.error = String(isError);
 }
 
 function hostAddress() {
@@ -76,7 +81,12 @@ function render() {
   hostPairing.disabled = !hasPairing;
   $("copy-host-pairing").disabled = !hasPairing;
   $("connection-description").textContent = state.peer ? (state.clipboard_notice || "剪贴板双向同步已开启") : host ? "让另一台电脑连接到本机" : "输入主控端提供的地址和配对码";
-  $("local-os").textContent = state.os;
+  const clipboardAlert = $("clipboard-error");
+  const clipboardError = state.peer ? state.clipboard_error || "" : "";
+  clipboardAlert.hidden = !clipboardError;
+  if (clipboardAlert.textContent !== clipboardError) clipboardAlert.textContent = clipboardError;
+  $("local-os").textContent = state.os || "本机";
+  for (const list of permissionLists) list.hidden = list.dataset.os !== state.os;
   $("local-name").textContent = state.name || "本机";
   $("local-name").title = state.name || "";
   $("edit-device-name").disabled = pending || !state.name;
@@ -209,9 +219,9 @@ async function saveKeymap(mappings) {
   render();
   try {
     state = await api("keymap", { mappings });
-    notice();
+    showNotice("keymap-notice");
   } catch (error) {
-    notice(error.message, true);
+    showNotice("keymap-notice", error.message, true);
   } finally {
     keymapPending = false;
     render();
@@ -221,16 +231,31 @@ async function saveKeymap(mappings) {
 for (const type of ["host", "client"]) {
   $("role-" + type).addEventListener("click", () => {
     role = type;
-    notice();
+    showNotice("connection-notice");
     render();
   });
 }
+
+const inputMonitoringDialog = $("input-monitoring-dialog");
+$("open-input-monitoring").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  showNotice("input-monitoring-error");
+  try {
+    await api("permissions/input-monitoring", {});
+    inputMonitoringDialog.close();
+  } catch (error) {
+    showNotice("input-monitoring-error", error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
 
 $("connection-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (pending) return;
   pending = true;
-  notice();
+  showNotice("connection-notice");
   render();
   try {
     if (state.mode !== "idle") {
@@ -241,7 +266,13 @@ $("connection-form").addEventListener("submit", async (event) => {
       state = await api("join", { address: $("address").value, pairing: $("pairing").value });
     }
   } catch (error) {
-    notice(error.message, true);
+    if (error.code === "input_monitoring_required") {
+      $("input-monitoring-reason").textContent = error.message;
+      showNotice("input-monitoring-error");
+      inputMonitoringDialog.showModal();
+    } else {
+      showNotice("connection-notice", error.message, true);
+    }
   } finally {
     pending = false;
     render();
@@ -271,8 +302,25 @@ function showPage(next) {
 }
 $("workspace-nav").addEventListener("click", () => showPage("workspace"));
 $("keymap-nav").addEventListener("click", () => showPage("keymap"));
-$("open-help").addEventListener("click", () => $("help").showModal());
-$("close-help").addEventListener("click", () => $("help").close());
+$("open-help").addEventListener("click", () => {
+  showNotice("help-permission-error");
+  helpDialog.showModal();
+});
+$("close-help").addEventListener("click", () => helpDialog.close());
+
+helpDialog.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-permission]");
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  showNotice("help-permission-error");
+  try {
+    await api("permissions/" + button.dataset.permission, {});
+  } catch (error) {
+    showNotice("help-permission-error", error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
 
 $("keymap-prev").addEventListener("click", () => {
   if (keymapPage <= 1) return;
@@ -445,7 +493,7 @@ $("keymap-add-form").addEventListener("submit", async (event) => {
     state = await api("keymap", { mappings: next });
     keymapPage = Math.max(1, Math.ceil(next.length / KEYMAP_PAGE_SIZE));
     keymapAddDialog.close();
-    notice();
+    showNotice("keymap-notice");
   } catch (error) {
     showKeymapAddError(error.message);
   } finally {
@@ -509,11 +557,11 @@ async function refresh() {
       const before = state;
       const next = await api("status");
       if (pending || state !== before) return;
-      if (next.error && next.error !== state.error) notice(next.error, true);
+      if (next.error && next.error !== state.error) showNotice("connection-notice", next.error, true);
       state = next;
       render();
     } catch {
-      notice("本机服务暂时无法连接。", true);
+      showNotice("connection-notice", "本机服务暂时无法连接。", true);
     }
   }
 }

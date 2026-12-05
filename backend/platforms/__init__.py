@@ -1,6 +1,10 @@
 import sys
 
 
+class InputMonitoringRequired(RuntimeError):
+    """macOS denied permission to listen for local keyboard and mouse events."""
+
+
 def create_device():
     if sys.platform == "darwin":
         from .mac import MacDevice

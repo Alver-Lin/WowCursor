@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import platform
 import secrets
+import subprocess
 import sys
 from threading import Thread
 import time
@@ -19,7 +20,7 @@ from websockets.exceptions import ConnectionClosed, WebSocketException
 
 from .device_name import device_name_path, load_device_name, normalize_device_name, save_device_name
 from .keymap import keymap_path, load_keymap, normalize_keymap, save_keymap
-from .platforms import create_device
+from .platforms import InputMonitoringRequired, create_device
 from .relay import PORT, Relay, listener_socket, local_addresses
 
 
@@ -54,6 +55,14 @@ def _is_release_build() -> bool:
 
 DEV_BUILD = not _is_release_build()
 APP_TITLE = "WowCursor · 开发" if DEV_BUILD else "WowCursor"
+
+MAC_PERMISSION_PANES = {
+    "accessibility": "com.apple.preference.security?Privacy_Accessibility",
+    "input-monitoring": "com.apple.preference.security?Privacy_ListenEvent",
+    "clipboard": "com.apple.settings.PrivacySecurity.extension?Privacy_Pasteboard",
+    "files": "com.apple.preference.security?Privacy_FilesAndFolders",
+    "firewall": "com.apple.Network-Settings.extension?Firewall",
+}
 
 
 class HostRequest(BaseModel):
@@ -190,11 +199,34 @@ def create_app(relay, local_token, name_path=None, keymap_file=None):
     async def start_host(options: HostRequest):
         try:
             await relay.start_host(options.port, options.edge)
+        except InputMonitoringRequired as error:
+            raise HTTPException(403, {"code": "input_monitoring_required", "message": str(error)}) from None
         except (ValueError, RuntimeError) as error:
             raise HTTPException(400, str(error)) from None
         except OSError:
             raise HTTPException(409, "无法启动主控。请检查端口是否被占用，或系统输入权限是否已开启。") from None
         return state()
+
+    @app.post("/api/permissions/{permission}")
+    def open_permission_settings(permission: str):
+        if sys.platform == "darwin" and permission in MAC_PERMISSION_PANES:
+            pane = MAC_PERMISSION_PANES[permission]
+            major_version = int(platform.mac_ver()[0].split(".")[0] or 0)
+            if permission == "firewall" and major_version < 13:
+                pane = "com.apple.preference.security?Firewall"
+            elif permission == "clipboard" and major_version < 15:
+                pane = "com.apple.preference.security?Privacy"
+            command = ["/usr/bin/open", f"x-apple.systempreferences:{pane}"]
+        elif sys.platform == "win32" and permission == "firewall":
+            control_panel = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "control.exe"
+            command = [str(control_panel), "/name", "Microsoft.WindowsFirewall", "/page", "pageConfigureApps"]
+        else:
+            raise HTTPException(404, "此系统没有对应的设置入口。")
+        try:
+            subprocess.run(command, check=True, capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            raise HTTPException(503, "无法打开系统设置，请手动前往对应的权限页面。") from None
+        return {"opened": True}
 
     @app.post("/api/join")
     async def join(options: JoinRequest):

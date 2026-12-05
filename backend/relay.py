@@ -216,6 +216,7 @@ class Relay:
         self.enabled_keymap = enabled_mappings(self.keymap)
         self.key_mapper = ChordMapper()
         self.clipboard_notice = None
+        self.clipboard_error = None
         self.clipboard_files = None
 
     def status(self):
@@ -227,7 +228,7 @@ class Relay:
             "port": self.port, "edge": self.edge, "name": self.hostname, "os": self.os_name,
             "screen": {"width": screen.width, "height": screen.height} if screen else None,
             "layout": self.layout, "layout_session": self.layout_session,
-            "clipboard_notice": self.clipboard_notice,
+            "clipboard_notice": self.clipboard_notice, "clipboard_error": self.clipboard_error,
             "layout_editable": bool(self.layout_session and (self.mode == "host" or self.layout_updates)),
             "pairing": f"wow1.{self.token}.{self.fingerprint}" if self.token else None,
             "keymap": {
@@ -243,8 +244,10 @@ class Relay:
         }
 
     def _info(self, device, screen):
+        supports_clipboard = hasattr(device, "clipboard")
         return {"version": API_VERSION, "name": self.hostname, "os": device.name,
-                "width": screen.width, "height": screen.height}
+                "width": screen.width, "height": screen.height,
+                "clipboard_v1": supports_clipboard, "clipboard_large_files": supports_clipboard}
 
     def _retain_clipboard_files(self, directory):
         previous, self.clipboard_files = self.clipboard_files, directory
@@ -255,14 +258,16 @@ class Relay:
                 # Explorer can still be finishing a paste from the previous batch.
                 logging.getLogger(__name__).warning("Previous clipboard files are still in use.")
 
-    def _clipboard_notice(self, message):
-        self.clipboard_notice = message
+    def _clipboard_notice(self, message, *, is_error=False):
+        self.clipboard_notice = None if is_error else message
+        self.clipboard_error = message if is_error else None
 
     def _clipboard_session(self, device, handshake, host, send):
         if handshake.get("clipboard_v1") is True and hasattr(device, "clipboard"):
             return ClipboardSession(device.clipboard(), host, send,
-                                    self._retain_clipboard_files, self._clipboard_notice)
-        self.clipboard_notice = "两端都更新 WowCursor 后即可同步剪贴板。"
+                                    self._retain_clipboard_files, self._clipboard_notice,
+                                    peer_supports_large_files=handshake.get("clipboard_large_files") is True)
+        self._clipboard_notice("两端都更新 WowCursor 后即可同步剪贴板。")
         return None
 
     async def update_name(self, name):
@@ -369,7 +374,7 @@ class Relay:
                 reply.cancel()
 
     def _clear_layout(self):
-        self.clipboard_notice = None
+        self._clipboard_notice(None)
         self.layout = self.layout_session = None
         self.layout_updates = False
         self.name_updates = False
@@ -424,8 +429,7 @@ class Relay:
             outbox = self.outbox = Outbox()
             self.name_updates = hello.get("name_updates") is True
             await ws.send_json({**self._info(self.device, self.router.screen),
-                                "layout_updates": True, "name_updates": True, "layout": layout,
-                                "clipboard_v1": hasattr(self.device, "clipboard")})
+                                "layout_updates": True, "name_updates": True, "layout": layout})
             if self.mode != "host" or outbox.closed:
                 return
             self.router.attach(target, layout["edge"], layout["offset"])
@@ -520,8 +524,7 @@ class Relay:
                 if not compare_digest(hashlib.sha256(cert).hexdigest(), fingerprint):
                     raise ValueError("证书指纹不匹配，请核对主控地址并重新复制配对码。")
                 await session.send(json.dumps({**self._info(device, receiver.screen),
-                                               "token": token, "layout_updates": True,
-                                               "name_updates": True, "clipboard_v1": hasattr(device, "clipboard")}))
+                                               "token": token, "layout_updates": True, "name_updates": True}))
                 reply = json.loads(await asyncio.wait_for(session.recv(), 5))
                 peer = peer_info(reply)
                 updates = reply.get("layout_updates") is True

@@ -13,6 +13,7 @@ import unicodedata
 CHUNK = 48 * 1024
 FRAME_LIMIT = 2 * CHUNK
 MAX_BYTES = 128 * 1024 * 1024
+MAX_FILE_BYTES = 1024 * 1024 * 1024
 MAX_FILES = 64
 POLL_INTERVAL = 0.10
 
@@ -44,7 +45,10 @@ def validate_items(kind, items):
             if key in names:
                 raise ValueError("请选择名称不同的文件。")
             names.add(key)
-    if total > MAX_BYTES:
+    if kind == "files":
+        if total > MAX_FILE_BYTES:
+            raise ValueError("文件传输失败。所选文件总大小超过 1 GiB，请减小文件或分批复制。")
+    elif total > MAX_BYTES:
         raise ValueError("单次剪贴板同步上限为 128 MiB。")
 
 
@@ -111,12 +115,13 @@ class Incoming:
 
 
 class ClipboardSession:
-    def __init__(self, board, host, send, retain_files, notice):
+    def __init__(self, board, host, send, retain_files, notice, *, peer_supports_large_files=True):
         self.board = board
         self.host = host
         self.send = send
         self.retain_files = retain_files
         self.notice = notice
+        self.peer_supports_large_files = peer_supports_large_files
         self.seen = board.version()
         self.latest = (0, False)
         self.incoming = None
@@ -149,15 +154,18 @@ class ClipboardSession:
                     await self.publish(clip, self.latest, revision)
             except OSError:
                 # A clipboard owner can briefly hold the native clipboard open.
-                self.notice("剪贴板暂时无法访问，请检查文件或系统剪贴板。")
+                self.notice("剪贴板暂时无法访问，请检查文件或系统剪贴板。", is_error=True)
             except ValueError as error:
-                self.notice(str(error))
+                self.notice(str(error), is_error=True)
             await asyncio.sleep(POLL_INTERVAL)
 
     async def publish(self, clip, stamp, revision):
         items = await asyncio.to_thread(describe, clip)
         if stamp != self.latest:
             return
+        if clip.kind == "files" and not self.peer_supports_large_files:
+            if sum(item["size"] for item in items) > MAX_BYTES:
+                raise ValueError("文件传输失败。对端单次最多接收 128 MiB，请更新对端 WowCursor 或减小本次传输的文件总大小。")
 
         async def packet(action, **fields):
             await self.send({"type": "clipboard", "action": action, "seq": stamp[0], **fields})
@@ -227,7 +235,8 @@ class ClipboardSession:
                     self.notice(None)
         except (ValueError, OSError) as error:
             self.discard()
-            self.notice(str(error) if isinstance(error, ValueError) else "剪贴板写入失败，请重新复制。")
+            self.notice(str(error) if isinstance(error, ValueError) else "剪贴板写入失败，请重新复制。",
+                        is_error=True)
 
     async def commit(self, stamp):
         async with self.lock:

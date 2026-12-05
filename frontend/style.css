@@ -323,7 +323,13 @@ h2 { font-size: 19px; font-weight: 780; line-height: 1.3; letter-spacing: -.027e
   margin-bottom: 11px;
 }
 
-.mode-header h1 { color: var(--muted); font-size: 13px; font-weight: 740; line-height: 1.3; letter-spacing: -.027em; }
+.mode-header h1 {
+  color: var(--ink);
+  font-size: 21px;
+  font-weight: 820;
+  line-height: 1.2;
+  letter-spacing: -.027em;
+}
 .mode-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 19px; }
 
 .mode-card {
@@ -714,6 +720,7 @@ kbd {
 }
 
 .notice[data-error="true"] { background: #ffe0db; color: #853e49; }
+#clipboard-error { margin: 0 0 12px; font-size: 13px; font-weight: 650; }
 .notice textarea { width: 100%; min-height: 56px; border: 0; background: transparent; color: inherit; resize: vertical; }
 
 dialog {
@@ -734,6 +741,34 @@ dialog::backdrop { background: #46325366; backdrop-filter: blur(4px); }
 .device-dialog label { display: block; margin: 16px 0 8px; font-size: 12px; font-weight: 750; }
 .dialog-body h3 { margin: 16px 0 5px; font-size: 14px; }
 .dialog-body p { color: var(--muted); font-size: 13px; line-height: 1.65; }
+
+#help { width: min(540px, calc(100vw - 28px)); max-width: none; }
+.permission-list { margin: 8px 0 0; font-size: 12px; line-height: 1.55; }
+.permission-list > div {
+  display: grid;
+  grid-template-columns: 7.5em minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px solid #211a2626;
+}
+.permission-list dt { font-weight: 780; }
+.permission-list dd { margin: 0; color: var(--muted); }
+.permission-settings {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--ink);
+  border-radius: 5px;
+  background: var(--memphis-paper);
+  box-shadow: 1px 1px 0 var(--ink);
+  font-size: 16px;
+  font-weight: 750;
+  line-height: 1;
+}
+.permission-settings:hover:not(:disabled) { background: var(--memphis-yellow); }
 
 .layout-dialog { width: min(620px, calc(100vw - 28px)); max-width: none; }
 .layout-instructions { margin: 10px 0 15px; color: var(--muted); font-size: 13px; line-height: 1.5; }

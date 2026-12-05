@@ -33,8 +33,8 @@
         <i aria-hidden="true"></i><span id="status-text">尚未连接</span>
       </div>
     </header>
-
     <div id="workspace">
+      <p class="notice" id="clipboard-error" role="alert" data-error="true" hidden></p>
       <section class="mode-area" aria-labelledby="page-heading">
         <div class="mode-grid" role="group" aria-label="本机角色">
           <button type="button" class="mode-card" id="role-host" aria-pressed="true">
@@ -100,7 +100,7 @@
               <span class="button-icon start-icon" id="connect-icon" aria-hidden="true"></span>
             </button>
           </form>
-          <p class="notice" id="notice" role="status" hidden></p>
+          <p class="notice" id="connection-notice" role="status" hidden></p>
         </section>
       </div>
     </div>
@@ -124,6 +124,16 @@
       </section>
     </div>
   </main>
+
+  <dialog class="device-dialog" id="input-monitoring-dialog" aria-labelledby="input-monitoring-title" aria-describedby="input-monitoring-instructions">
+    <h2 id="input-monitoring-title">需要输入监控权限</h2>
+    <p class="layout-instructions" id="input-monitoring-instructions"><span id="input-monitoring-reason"></span> 请在「输入监控」中打开 WowCursor 的开关。如果列表中没有 WowCursor，请点「+」添加。授权后请按系统提示重新打开 WowCursor。</p>
+    <p class="notice" id="input-monitoring-error" role="alert" hidden></p>
+    <form method="dialog" class="layout-actions">
+      <button type="submit" class="layout-cancel" autofocus>稍后</button>
+      <button type="button" class="layout-apply" id="open-input-monitoring">打开系统设置</button>
+    </form>
+  </dialog>
 
   <dialog class="device-dialog keymap-add-dialog" id="keymap-add-dialog" aria-labelledby="keymap-add-title">
     <div class="dialog-header">
@@ -197,15 +207,64 @@
     </span>
   </template>
 
-  <dialog id="help">
-    <div class="dialog-header"><h2>权限与帮助</h2><button class="close-button" id="close-help" aria-label="关闭">×</button></div>
+  <dialog id="help" aria-labelledby="help-title">
+    <div class="dialog-header"><h2 id="help-title">权限与帮助</h2><button class="close-button" id="close-help" aria-label="关闭">×</button></div>
     <div class="dialog-body">
       <h3>首次连接</h3>
       <p>在接有键鼠的一台电脑上启动主控。把本机地址和配对码填入另一台电脑的受控端，点击连接。布局以主控屏幕为基准。</p>
-      <h3>macOS 系统权限</h3>
-      <p>到「系统设置 → 隐私与安全性 → 设备控制和数据访问」打开 WowCursor 的开关。开关只对下一次启动生效，请完全退出 WowCursor 后再打开。</p>
-      <h3>Windows 应用权限</h3>
-      <p>若被控应用以管理员身份运行，普通权限运行的客户端可能无法向它发送输入。</p>
+      <section data-os="macOS" hidden>
+        <h3>macOS 权限清单</h3>
+        <dl class="permission-list">
+          <div>
+            <dt>辅助功能</dt>
+            <dd>主控和受控都需要，用于控制键鼠。</dd>
+            <dd><button class="permission-settings" type="button" data-permission="accessibility" aria-label="打开辅助功能设置">↗</button></dd>
+          </div>
+          <div>
+            <dt>输入监控</dt>
+            <dd>主控用来读取本机键鼠操作。</dd>
+            <dd><button class="permission-settings" type="button" data-permission="input-monitoring" aria-label="打开输入监控设置">↗</button></dd>
+          </div>
+          <div>
+            <dt>剪贴板访问</dt>
+            <dd>读取已复制的文字、截图和文件信息。</dd>
+            <dd><button class="permission-settings" type="button" data-permission="clipboard" aria-label="打开剪贴板访问设置">↗</button></dd>
+          </div>
+          <div>
+            <dt>文件与文件夹</dt>
+            <dd>发送桌面、文稿或下载中的文件时需要。</dd>
+            <dd><button class="permission-settings" type="button" data-permission="files" aria-label="打开文件与文件夹设置">↗</button></dd>
+          </div>
+          <div>
+            <dt>防火墙</dt>
+            <dd>其他电脑连不上 Mac 主控时检查。</dd>
+            <dd><button class="permission-settings" type="button" data-permission="firewall" aria-label="打开防火墙设置">↗</button></dd>
+          </div>
+        </dl>
+      </section>
+      <section data-os="Windows" hidden>
+        <h3>Windows 权限清单</h3>
+        <dl class="permission-list">
+          <div>
+            <dt>键鼠与剪贴板</dt>
+            <dd>主控和受控通常用普通用户权限即可。</dd>
+          </div>
+          <div>
+            <dt>防火墙</dt>
+            <dd>主控被拦截时，在专用网络放行 pythonw.exe。</dd>
+            <dd><button class="permission-settings" type="button" data-permission="firewall" aria-label="打开防火墙允许的应用">↗</button></dd>
+          </div>
+          <div>
+            <dt>受控应用</dt>
+            <dd>只能控制同等或更低权限的应用。</dd>
+          </div>
+          <div>
+            <dt>文件访问</dt>
+            <dd>发送文件时需要有读取权限。</dd>
+          </div>
+        </dl>
+      </section>
+      <p class="notice" id="help-permission-error" role="alert" hidden></p>
       <h3>键盘映射</h3>
       <p>Win 与 Mac 互相控制时，可为快捷键设置左右映射。新增时先点一侧录入框，再按下实际组合键（如 ⌘+C）。</p>
     </div>
