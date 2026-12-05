@@ -7,4 +7,4 @@ fi
 if ! .venv/bin/python -c 'import fastapi, webview, Quartz, cryptography, websockets.asyncio.client' 2>/dev/null; then
   .venv/bin/python -m pip install -r requirements.txt
 fi
-exec .venv/bin/python -m wowcursor
+exec .venv/bin/python -m backend

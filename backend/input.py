@@ -67,7 +67,9 @@ class Router:
         self.active = False
         self.armed = False
         self.previous = None
-        self.capture(False, local.x + lx, local.y + ly)
+        point = local.x + lx, local.y + ly
+        self.capture(False, *point)
+        return point
 
     def motion(self, x, y, dx, dy):
         with self.lock:
@@ -113,17 +115,19 @@ class Router:
                             else along - self.offset)
             if not 0 <= target_along < target_breadth:
                 return False
-            if self._horizontal():
-                x = 0 if self._positive() else target.width - 1
-                y = target_along
-            else:
-                x = target_along
-                y = 0 if self._positive() else target.height - 1
-            self.position = target.clamp(x, y)
-            self.active = True
-            self.capture(True, local.x + local.width // 2, local.y + local.height // 2)
-            self.emit({"type": "enter", "x": self.position[0], "y": self.position[1]})
+            self._enter(target_along)
             return True
+
+    def _enter(self, along):
+        target, local = self.target, self.screen
+        if self._horizontal():
+            point = (0 if self._positive() else target.width - 1), along
+        else:
+            point = along, (0 if self._positive() else target.height - 1)
+        self.position = target.clamp(*point)
+        self.active = True
+        self.capture(True, local.x + local.width // 2, local.y + local.height // 2)
+        self.emit({"type": "enter", "x": self.position[0], "y": self.position[1]})
 
     def change(self, kind, value, down):
         with self.lock:
@@ -171,20 +175,26 @@ class Receiver:
         self.active = False
         self.keys = set()
         self.buttons = set()
+        self.point = None
 
     def apply(self, message):
         kind = message["type"]
         if kind == "leave":
-            self.release()
+            if self.active:
+                self._release_input()
+                self.device.park_cursor()
             return
         if kind == "enter":
-            self.release()
+            self._release_input()
             self.active = True
         if not self.active:
             return
         if kind in ("enter", "move"):
             x, y = self.screen.clamp(message["x"], message["y"])
-            self.device.move(self.screen.x + x, self.screen.y + y)
+            self.point = self.screen.x + x, self.screen.y + y
+            self.device.move(*self.point)
+            if kind == "enter":
+                self.device.restore_cursor()
         elif kind in ("key", "button"):
             value, down = message[kind], message["down"]
             held = self.keys if kind == "key" else self.buttons
@@ -204,6 +214,12 @@ class Receiver:
             self.device.scroll(message["x"], message["y"])
 
     def release(self):
+        try:
+            self._release_input()
+        finally:
+            self.device.stop()
+
+    def _release_input(self):
         self.active = False
         keys, self.keys = self.keys, set()
         buttons, self.buttons = self.buttons, set()

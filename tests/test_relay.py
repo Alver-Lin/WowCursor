@@ -1,8 +1,13 @@
 import asyncio
+import json
+from pathlib import Path
+import ssl
 import unittest
 
-from wowcursor.input import Screen
-from wowcursor.relay import Relay, decode_pairing, listener_socket
+from websockets.asyncio.client import connect
+
+from backend.input import Screen
+from backend.relay import Relay, decode_pairing, listener_socket
 
 
 class Device:
@@ -22,7 +27,13 @@ class Device:
         self.router = router
 
     def stop(self):
-        pass
+        self.restore_cursor()
+
+    def park_cursor(self):
+        self.actions.append(("cursor", "park"))
+
+    def restore_cursor(self):
+        self.actions.append(("cursor", "restore"))
 
     def capture(self, *args):
         self.actions.append(("capture", *args))
@@ -90,6 +101,7 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(("button", 0, False), self.client_device.actions)
         self.assertIn(("key", "KeyA", False, False), self.client_device.actions)
         self.assertIn(("capture", False, 91, 47), self.host_device.actions)
+        self.assertEqual(self.client_device.actions[-1], ("cursor", "restore"))
 
     async def test_reverse_edge_returns_to_original_machine(self):
         await self.connect()
@@ -100,6 +112,25 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(router.active)
         self.assertIn(("capture", False, 91, 50), self.host_device.actions)
         self.assertFalse(router.motion(99, 50, 8, 0))
+
+    async def test_cursor_switches_on_each_crossing_and_restores_on_stop(self):
+        await self.connect()
+        router = self.host.router
+        self.assertFalse(self.client_device.actions)
+
+        for _ in range(2):
+            self.enter_remote()
+            await until(lambda: self.client.status()["active"])
+            self.assertEqual(self.client_device.actions[-2:], [
+                ("move", 0, 25), ("cursor", "restore"),
+            ])
+
+            self.assertTrue(router.motion(50, 50, -5, 0))
+            await until(lambda: not self.client.status()["active"])
+            self.assertEqual(self.client_device.actions[-1], ("cursor", "park"))
+
+        await self.client.stop()
+        self.assertEqual(self.client_device.actions[-1], ("cursor", "restore"))
 
     async def test_offset_layout_syncs_and_routes_only_through_the_shared_edge(self):
         await self.connect()
@@ -156,6 +187,34 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.host.peer)
         self.assertEqual(self.client.mode, "idle")
 
+    async def test_device_names_update_without_reconnecting(self):
+        await self.connect()
+        session = self.host.status()["layout_session"]
+        await self.host.update_name("工作电脑")
+        await until(lambda: self.client.status()["peer"]["name"] == "工作电脑")
+        await self.client.update_name("笔记本")
+        await until(lambda: self.host.status()["peer"]["name"] == "笔记本")
+        self.assertEqual(self.host.status()["layout_session"], session)
+        self.enter_remote()
+        await until(lambda: self.client.status()["active"])
+
+    async def test_device_rename_keeps_older_client_connected(self):
+        token, _ = decode_pairing(self.host.status()["pairing"])
+        cert = Path(self.host.identity.name) / "certificate.pem"
+        context = ssl.create_default_context(cafile=str(cert))
+        context.check_hostname = False
+        async with connect(f"wss://127.0.0.1:{self.port}/share/v1", ssl=context, proxy=None) as older_client:
+            await older_client.send(json.dumps({
+                "version": 1, "os": "Windows", "name": "旧版", "width": 200, "height": 50,
+                "token": token, "layout_updates": True,
+            }))
+            await older_client.recv()
+            await until(lambda: self.host.status()["peer"] is not None)
+            await self.host.update_name("工作电脑")
+            self.enter_remote()
+            packet = json.loads(await asyncio.wait_for(older_client.recv(), 2))
+            self.assertEqual(packet["type"], "enter")
+
     async def test_escape_still_works_and_chord_returns(self):
         await self.connect()
         router = self.enter_remote()
@@ -168,9 +227,62 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
         router.change("key", "Escape", True)
         await until(lambda: not self.client.status()["active"])
         self.assertFalse(router.active)
+        self.assertEqual(self.client_device.actions[-1], ("cursor", "park"))
         self.assertTrue(router.change("key", "ControlLeft", False))
         self.assertTrue(router.change("key", "AltLeft", False))
         self.assertTrue(router.change("key", "Escape", False))
+
+    async def test_win_mac_copy_paste_modifier_mapping(self):
+        host_device, client_device = Device(100, 100), Device(200, 50)
+        host_device.name = "macOS"
+        client_device.name = "Windows"
+        host = Relay(lambda: host_device, "mac-host")
+        client = Relay(lambda: client_device, "win-client")
+        sock = listener_socket("127.0.0.1", 0)
+        port = sock.getsockname()[1]
+        sock.close()
+        self.addAsyncCleanup(host.stop)
+        self.addAsyncCleanup(client.stop)
+        await host.start_host(port, "right")
+        await client.start_client(f"127.0.0.1:{port}", host.status()["pairing"])
+
+        router = host.router
+        self.assertFalse(router.motion(50, 50, 1, 1))
+        self.assertTrue(router.motion(99, 50, 49, 0))
+        router.change("key", "MetaLeft", True)
+        router.change("key", "KeyC", True)
+        await until(lambda: ("key", "ControlLeft", True, False) in client_device.actions)
+        self.assertIn(("key", "KeyC", True, False), client_device.actions)
+
+        host.update_keymap({"mappings": [
+            {
+                "id": "copy", "label": "复制", "enabled": False,
+                "win": {"mods": ["Control"], "key": "KeyC"},
+                "mac": {"mods": ["Meta"], "key": "KeyC"},
+            },
+            {
+                "id": "paste", "label": "粘贴", "enabled": False,
+                "win": {"mods": ["Control"], "key": "KeyV"},
+                "mac": {"mods": ["Meta"], "key": "KeyV"},
+            },
+            {
+                "id": "cut", "label": "剪切", "enabled": False,
+                "win": {"mods": ["Control"], "key": "KeyX"},
+                "mac": {"mods": ["Meta"], "key": "KeyX"},
+            },
+            {
+                "id": "undo", "label": "撤销", "enabled": False,
+                "win": {"mods": ["Control"], "key": "KeyZ"},
+                "mac": {"mods": ["Meta"], "key": "KeyZ"},
+            },
+        ]})
+        client_device.actions.clear()
+        router.change("key", "MetaLeft", False)
+        router.change("key", "KeyC", False)
+        router.change("key", "MetaLeft", True)
+        router.change("key", "KeyC", True)
+        await until(lambda: ("key", "MetaLeft", True, False) in client_device.actions)
+        self.assertIn(("key", "KeyC", True, False), client_device.actions)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,11 @@
 import ctypes
+from functools import lru_cache
 import threading
 
 import Quartz as Q
 
 from ..input import Screen
+from .mac_clipboard import MacClipboard
 from .keys import MAC, MAC_NAMES
 
 
@@ -20,9 +22,102 @@ _MODIFIERS = {
     "AltLeft": (Q.kCGEventFlagMaskAlternate, 0x20), "AltRight": (Q.kCGEventFlagMaskAlternate, 0x40),
     "MetaLeft": (Q.kCGEventFlagMaskCommand, 0x08), "MetaRight": (Q.kCGEventFlagMaskCommand, 0x10),
 }
+# Sibling device bit for the other key in the same modifier family.
+_MODIFIER_SIBLING = {
+    "ShiftLeft": 0x04, "ShiftRight": 0x02,
+    "ControlLeft": 0x2000, "ControlRight": 0x01,
+    "AltLeft": 0x40, "AltRight": 0x20,
+    "MetaLeft": 0x10, "MetaRight": 0x08,
+}
+_DEVICE_MOD_BITS = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x2000
+
+
+def modifier_is_down(key, flags):
+    """Resolve press/release for FlagsChanged, even when device bits are missing."""
+    mask, device_flag = _MODIFIERS[key]
+    if flags & device_flag:
+        return True
+    if flags & _MODIFIER_SIBLING[key]:
+        return False
+    if flags & _DEVICE_MOD_BITS:
+        return False
+    return bool(flags & mask)
+
+
+@lru_cache(maxsize=1)
+def _accessibility_check():
+    import objc
+
+    bundle = objc.loadBundle(
+        "ApplicationServices",
+        bundle_path="/System/Library/Frameworks/ApplicationServices.framework",
+        module_globals={},
+    )
+    funcs = {}
+    objc.loadBundleFunctions(bundle, funcs, [("AXIsProcessTrustedWithOptions", b"B@")])
+    return funcs["AXIsProcessTrustedWithOptions"]
+
+
+def accessibility_trusted(prompt=False):
+    try:
+        check = _accessibility_check()
+        if not prompt:
+            return bool(check(None))
+        from Foundation import NSDictionary
+
+        options = NSDictionary.dictionaryWithObject_forKey_(True, "AXTrustedCheckOptionPrompt")
+        return bool(check(options))
+    except (AttributeError, OSError, RuntimeError, ValueError):
+        return False
+
+
+_ACCESS_PROMPTED = False
+_ACCESS_DENIED = (
+    "「设备控制和数据访问」里的开关还是上一份 WowCursor 的。"
+    "请先把 WowCursor 的开关关掉，再打开，然后完全退出并重新打开客户端。"
+)
+
+
+def ensure_accessibility():
+    """Prompt once per launch. macOS applies the switch only to the next launch."""
+    global _ACCESS_PROMPTED
+    if accessibility_trusted(prompt=False):
+        return True
+    if not _ACCESS_PROMPTED:
+        _ACCESS_PROMPTED = True
+        accessibility_trusted(prompt=True)
+    return False
+
+
+@lru_cache(maxsize=1)
+def _allow_background_cursor():
+    # The public cursor APIs only affect foreground apps by default.
+    # This optional WindowServer property applies to this process's connection.
+    try:
+        graphics = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        foundation = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        connection = graphics._CGSDefaultConnection
+        set_property = graphics.CGSSetConnectionProperty
+        cursor_in_background = ctypes.c_void_p.in_dll(foundation, "kCFBooleanTrue")
+    except (OSError, AttributeError, ValueError):
+        return
+    connection.restype = ctypes.c_int
+    set_property.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+    set_property.restype = ctypes.c_int
+    foundation.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+    foundation.CFStringCreateWithCString.restype = ctypes.c_void_p
+    foundation.CFRelease.argtypes = [ctypes.c_void_p]
+    key = foundation.CFStringCreateWithCString(None, b"SetsCursorInBackground", 0x08000100)
+    if key:
+        try:
+            connection_id = connection()
+            set_property(connection_id, connection_id, key, cursor_in_background)
+        finally:
+            foundation.CFRelease(key)
 
 
 class MacDevice:
+    clipboard = MacClipboard
     name = "macOS"
 
     def __init__(self):
@@ -30,6 +125,7 @@ class MacDevice:
         self._runloop = None
         self._thread = None
         self._hidden = False
+        self._parked = False
         self._associated = True
         self._anchor = (0, 0)
         self._buttons = {}
@@ -42,16 +138,16 @@ class MacDevice:
         return Screen(int(rect.origin.x), int(rect.origin.y), int(rect.size.width), int(rect.size.height))
 
     def require_permission(self, capture=False):
-        services = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
-        services.AXIsProcessTrusted.restype = ctypes.c_bool
-        if not services.AXIsProcessTrusted():
-            raise RuntimeError("请在 macOS「隐私与安全性 → 辅助功能」授权启动 WowCursor 的终端或 Python，然后重试。")
+        if not ensure_accessibility():
+            raise RuntimeError(_ACCESS_DENIED)
         if capture and hasattr(Q, "CGPreflightListenEventAccess") and not Q.CGPreflightListenEventAccess():
-            Q.CGRequestListenEventAccess()
-            raise RuntimeError("请在 macOS「隐私与安全性 → 输入监控」授权终端或 Python，重新启动客户端。")
+            if hasattr(Q, "CGRequestListenEventAccess"):
+                Q.CGRequestListenEventAccess()
+            raise RuntimeError("请在系统提示里打开设置，打开 WowCursor 的开关后，完全退出并重新打开客户端。")
 
     def start(self, router, fail):
         self.require_permission(capture=True)
+        _allow_background_cursor()
         ready = threading.Event()
         errors = []
 
@@ -82,15 +178,18 @@ class MacDevice:
                     blocked = router.scroll(int(x) * 120, int(y) * 120)
                 elif kind in (Q.kCGEventKeyDown, Q.kCGEventKeyUp, Q.kCGEventFlagsChanged):
                     key = MAC_NAMES.get(number(event, Q.kCGKeyboardEventKeycode))
+                    flags = Q.CGEventGetFlags(event)
                     if key and kind == Q.kCGEventFlagsChanged:
-                        flags = Q.CGEventGetFlags(event)
                         if key == "CapsLock":
                             blocked = router.change("key", key, True)
                             router.change("key", key, False)
                         elif key in _MODIFIERS:
-                            _, device_flag = _MODIFIERS[key]
-                            blocked = router.change("key", key, bool(flags & device_flag))
+                            blocked = router.change("key", key, modifier_is_down(key, flags))
                     elif key:
+                        # Key events carry modifier flags; sync before the letter so
+                        # Cmd+C still maps if FlagsChanged was missed or ambiguous.
+                        if kind == Q.kCGEventKeyDown:
+                            self._sync_modifiers(router, flags)
                         blocked = router.change("key", key, kind == Q.kCGEventKeyDown)
                 return None if blocked else event
             except Exception:
@@ -108,7 +207,7 @@ class MacDevice:
                     mask, event_handler, None,
                 )
                 if self._tap is None:
-                    raise RuntimeError("macOS 未允许创建 Quartz 事件监听。请检查辅助功能和输入监控授权。")
+                    raise RuntimeError("macOS 仍未允许 WowCursor 监听键盘和鼠标。请完全退出后重新打开客户端。")
                 source = Q.CFMachPortCreateRunLoopSource(None, self._tap, 0)
                 self._runloop = Q.CFRunLoopGetCurrent()
                 Q.CFRunLoopAddSource(self._runloop, source, Q.kCFRunLoopDefaultMode)
@@ -136,23 +235,73 @@ class MacDevice:
         if self._thread:
             self._thread.join(timeout=1)
             self._thread = None
+        self.restore_cursor()
+        if not self._associated:
+            Q.CGAssociateMouseAndMouseCursorPosition(True)
+            self._associated = True
+        self._show_captured_cursor()
+
+    @staticmethod
+    def _sync_modifiers(router, flags):
+        families = (
+            ("MetaLeft", "MetaRight", Q.kCGEventFlagMaskCommand, 0x08, 0x10),
+            ("ControlLeft", "ControlRight", Q.kCGEventFlagMaskControl, 0x01, 0x2000),
+            ("AltLeft", "AltRight", Q.kCGEventFlagMaskAlternate, 0x20, 0x40),
+            ("ShiftLeft", "ShiftRight", Q.kCGEventFlagMaskShift, 0x02, 0x04),
+        )
+        for left, right, mask, left_bit, right_bit in families:
+            if flags & left_bit:
+                states = ((left, True), (right, bool(flags & right_bit)))
+            elif flags & right_bit:
+                states = ((left, False), (right, True))
+            elif flags & mask:
+                # Aggregate mask only: attribute the hold to the left key.
+                states = ((left, True), (right, False))
+            else:
+                states = ((left, False), (right, False))
+            for name, down in states:
+                held = ("key", name) in router.held
+                if down != held:
+                    router.change("key", name, down)
+
+    def park_cursor(self):
+        from PyObjCTools.AppHelper import callAfter
+
+        self._parked = True
+        # Moving the Mac's own mouse or trackpad also brings the cursor back.
+        callAfter(self._apply_parked_cursor)
+
+    def restore_cursor(self):
+        if self._parked:
+            from PyObjCTools.AppHelper import callAfter
+
+            self._parked = False
+            callAfter(self._apply_parked_cursor)
+
+    def _apply_parked_cursor(self):
+        from AppKit import NSCursor
+
+        _allow_background_cursor()
+        NSCursor.setHiddenUntilMouseMoves_(self._parked)
+
+    def _show_captured_cursor(self):
+        if self._hidden and Q.CGDisplayShowCursor(Q.CGMainDisplayID()) == 0:
+            self._hidden = False
 
     def capture(self, active, x, y):
-        display = Q.CGMainDisplayID()
         if active:
             self._anchor = (x, y)
-            self._hidden = Q.CGDisplayHideCursor(display) == 0
             self._associated = Q.CGAssociateMouseAndMouseCursorPosition(False) != 0
             if self._associated:
                 Q.CGWarpMouseCursorPosition(self._anchor)
+            if not self._hidden:
+                self._hidden = Q.CGDisplayHideCursor(Q.CGMainDisplayID()) == 0
         else:
             if not self._associated:
                 Q.CGAssociateMouseAndMouseCursorPosition(True)
                 self._associated = True
             Q.CGWarpMouseCursorPosition((x, y))
-            if self._hidden:
-                Q.CGDisplayShowCursor(display)
-                self._hidden = False
+            self._show_captured_cursor()
 
     def _post(self, event, flags=True):
         if event is None:
@@ -160,7 +309,8 @@ class MacDevice:
         if flags:
             mask = 0
             for modifier in self._mods:
-                mask |= _MODIFIERS[modifier][0]
+                family, device = _MODIFIERS[modifier]
+                mask |= family | device
             Q.CGEventSetFlags(event, mask)
         Q.CGEventSetIntegerValueField(event, Q.kCGEventSourceUserData, _MARKER)
         Q.CGEventPost(Q.kCGHIDEventTap, event)

@@ -7,3 +7,5 @@ build/
 dist/
 *.spec.bak
 packaging/__pycache__/
+packaging/icons/options/
+packaging/icons/app.iconset/

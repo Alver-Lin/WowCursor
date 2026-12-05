@@ -3,92 +3,111 @@ name: Build release packages
 on:
   workflow_dispatch:
   push:
-    tags:
-      - "v*"
-
-permissions:
-  contents: write
+    tags: ["v*"]
 
 jobs:
-  build-windows:
+  windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-      - name: Install dependencies
+          python-version: "3.13"
+      - name: Build Windows installer
+        shell: pwsh
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pyinstaller
-      - name: Verify Windows runtime imports
+          python -m pip install uv distlib
+          if (!(Get-Command makensis -ErrorAction SilentlyContinue)) {
+            $env:PATH += ";${env:ProgramFiles(x86)}\NSIS"
+          }
+          if (!(Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python packaging/build_windows.py
+      - name: Install and open the packaged desktop client
+        shell: pwsh
         run: |
-          python -c "import webview, clr, fastapi, uvicorn, cryptography; print('ok')"
-      - name: Build Windows package
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -m PyInstaller --noconfirm --clean packaging/WowCursor.spec
-          test -f dist/WowCursor/WowCursor.exe
-          test -f dist/WowCursor/_internal/ui/index.html || test -f dist/WowCursor/ui/index.html
-          cat > dist/WowCursor/使用说明.txt <<'EOF'
-          1. 请先完整解压本文件夹，不要直接在压缩包里运行。
-          2. 双击 WowCursor.exe 启动（会用 Edge/Chrome 应用窗口打开界面）。
-          3. 需要已安装 Microsoft Edge 或 Google Chrome。
-          4. 若启动失败，同目录会生成 WowCursor-error.log，把该文件发回便于排查。
-          EOF
-          powershell -Command "Compress-Archive -Path 'dist/WowCursor' -DestinationPath 'WowCursor-1.0.0-windows-x64.zip' -Force"
-          ls -lh WowCursor-1.0.0-windows-x64.zip
-      - name: Upload Windows zip to release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            TAG="v1.0.0"
-          fi
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release delete-asset "$TAG" "WowCursor-1.0.0-windows-x64.exe" --repo "$GITHUB_REPOSITORY" --yes || true
-            gh release upload "$TAG" "WowCursor-1.0.0-windows-x64.zip" --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$TAG" "WowCursor-1.0.0-windows-x64.zip" --repo "$GITHUB_REPOSITORY" --title "WowCursor ${TAG#v}" --generate-notes
-          fi
+          $setup = (Get-Item dist/*Setup.exe).FullName
+          $install = Start-Process $setup -ArgumentList /S -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\WowCursor"
+          @'
+          from backend.platforms.windows import _SystemCursor
 
-  build-macos:
+          cursor = _SystemCursor()
+          try:
+              if not cursor.hide():
+                  raise RuntimeError("Windows rejected cursor hiding")
+              if not cursor.show():
+                  raise RuntimeError("Windows rejected cursor restoration")
+          finally:
+              cursor.close()
+          '@ | & "$app\runtime\python.exe" -
+          if ($LASTEXITCODE -ne 0) { throw "Native Windows cursor check failed" }
+          & "$app\runtime\python.exe" tests/smoke_windows_clipboard.py
+          if ($LASTEXITCODE -ne 0) { throw "Native Windows clipboard check failed" }
+          $process = Start-Process "$app\WowCursor.exe" -ArgumentList '--port', '48731' -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(60)
+            do {
+              if ($process.HasExited) { throw "WowCursor exited with $($process.ExitCode)" }
+              $window = Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object {
+                $_.Path -eq "$app\runtime\pythonw.exe" -and $_.MainWindowTitle -eq 'WowCursor'
+              }
+              if (!$window) { Start-Sleep -Milliseconds 250 }
+            } until ($window -or (Get-Date) -ge $deadline)
+            if (!$window) { throw "Desktop window did not open" }
+            $url = 'http://127.0.0.1:48731'
+            $page = (Invoke-WebRequest "$url/").Content
+            if ($page -notmatch 'name="wowcursor-local" content="([a-f0-9]+)"') { throw "UI missing" }
+            $status = Invoke-RestMethod "$url/api/status" -Headers @{'X-WowCursor-Local' = $Matches[1]}
+            if ($status.mode -ne 'idle' -or $status.os -ne 'Windows') { throw "Unexpected status" }
+            foreach ($asset in 'app.js','layout.js','style.css') { Invoke-WebRequest "$url/assets/$asset" | Out-Null }
+            $null = $window.CloseMainWindow()
+            if (!$process.WaitForExit(15000) -or $process.ExitCode -ne 0) { throw "Desktop client did not exit cleanly" }
+          } finally {
+            if (!$process.HasExited) { taskkill /PID $process.Id /T /F }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.exe
+          if-no-files-found: error
+
+  macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pyinstaller
-      - name: Build APP and DMG
-        run: |
-          python -m PyInstaller --noconfirm --clean packaging/WowCursor.spec
-          mkdir -p dist/dmg-root
-          cp -R dist/WowCursor.app dist/dmg-root/
-          ln -s /Applications dist/dmg-root/Applications
-          hdiutil create \
-            -volname "WowCursor" \
-            -srcfolder dist/dmg-root \
-            -ov -format UDZO \
-            WowCursor-1.0.0-macOS-arm64.dmg
-      - name: Upload DMG to release
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt "pyinstaller>=6.11,<7"
+      - run: python -m unittest discover -s tests -v
+      - run: packaging/build_macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.pkg
+          if-no-files-found: error
+
+  publish:
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Upload verified packages
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && 'v1.0.1' || github.ref_name }}
         run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            TAG="v1.0.0"
-          fi
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "WowCursor-1.0.0-macOS-arm64.dmg" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" "WowCursor-1.0.0-macOS-arm64.dmg" --repo "$GITHUB_REPOSITORY" --title "WowCursor ${TAG#v}" --generate-notes
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "WowCursor ${TAG#v}" --generate-notes
           fi

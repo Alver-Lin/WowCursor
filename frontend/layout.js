@@ -96,7 +96,7 @@ function createBoard(stage, interactive) {
     if (!client) return scale;
 
     const point = moving || snapped;
-    label(clientTile, client, "被控端");
+    label(clientTile, client, "受控端");
     clientTile.classList.toggle("dragging", Boolean(moving));
     place(clientTile, point.x, point.y, client.width, client.height);
     const { edge, offset } = arrangement;
@@ -142,11 +142,12 @@ export function createLayoutEditor(apply) {
     const instruction = !scene.client ? "连接另一台电脑后即可调整布局。"
       : !scene.editable ? "请在主控端调整布局。"
       : scene.active ? "将光标移回主控端后即可调整布局。"
-      : "拖动被控屏幕，松开后自动贴边。方向键可换边，Shift 加方向键可微调。";
+      : "拖动受控屏幕，松开后自动贴边。方向键可换边，Shift 加方向键可微调。";
     $("layout-instructions").textContent = instruction;
-    $("cancel-layout").textContent = scene.editable ? "取消" : "关闭";
-    applyButton.hidden = !scene.editable;
-    applyButton.disabled = !canEdit() || !!drag || (layout.edge === scene.arrangement.edge && layout.offset === scene.arrangement.offset);
+    $("layout-actions").hidden = !scene.editable;
+    applyButton.disabled = !scene.editable || !canEdit() || !!drag
+      || !layout
+      || (layout.edge === scene.arrangement.edge && layout.offset === scene.arrangement.offset);
     const snapped = drag ? nearestLayout(scene.host, scene.client, drag.point) : layout;
     editorScale = editor.paint(scene, snapped, canEdit(), drag?.point);
   }
@@ -185,7 +186,6 @@ export function createLayoutEditor(apply) {
     drawEditor();
   });
   $("close-layout").addEventListener("click", () => dialog.close());
-  $("cancel-layout").addEventListener("click", () => dialog.close());
   dialog.addEventListener("close", () => { draft = drag = null; });
   applyButton.addEventListener("click", async () => {
     if (!canEdit() || applyButton.disabled) return;

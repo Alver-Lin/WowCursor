@@ -1,0 +1,13 @@
+#!/bin/bash
+# Remove previous WowCursor installs so upgrades replace cleanly.
+set -eu
+
+osascript -e 'tell application "WowCursor" to quit' >/dev/null 2>&1 || true
+sleep 1
+
+rm -rf "/Applications/WowCursor.app"
+if [ -n "${HOME:-}" ]; then
+  rm -rf "${HOME}/Applications/WowCursor.app"
+fi
+
+exit 0

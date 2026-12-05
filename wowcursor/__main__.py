@@ -1,3 +1,3 @@
-from .app import main
+from backend.app import main
 
 main()

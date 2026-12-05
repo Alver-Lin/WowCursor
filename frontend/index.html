@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="wowcursor-local" content="__LOCAL_TOKEN__">
+  <title>WowCursor</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <aside class="sidebar" aria-label="客户端导航">
+    <div class="brand">
+      <div class="brand-icon" id="brand-icon" data-role="host" aria-hidden="true"><i class="pointer"></i><i class="mini-monitor"></i></div>
+      <strong class="brand-name">WowCursor</strong>
+    </div>
+    <nav>
+      <button class="nav-button selected" id="workspace-nav" aria-current="page"><i class="nav-icon grid-icon" aria-hidden="true"></i>工作台</button>
+      <button class="nav-button" id="keymap-nav"><i class="nav-icon keyboard-icon" aria-hidden="true"></i>键盘映射</button>
+      <button class="nav-button" id="open-help"><i class="nav-icon help-icon" aria-hidden="true">?</i>权限与帮助</button>
+    </nav>
+    <button type="button" class="local-device" id="edit-device-name" aria-label="修改本机名称" aria-haspopup="dialog" disabled>
+      <i class="local-icon" aria-hidden="true"></i>
+      <span class="local-device-label"><strong id="local-os">本机</strong><span id="local-name">正在读取设备</span></span>
+      <i class="edit-device-icon" aria-hidden="true">✎</i>
+    </button>
+  </aside>
+
+  <main id="shell" tabindex="-1">
+    <header class="mode-header">
+      <h1 id="page-heading">选择本机角色</h1>
+      <div id="status" class="status" data-state="idle" role="status">
+        <i aria-hidden="true"></i><span id="status-text">尚未连接</span>
+      </div>
+    </header>
+
+    <div id="workspace">
+      <section class="mode-area" aria-labelledby="page-heading">
+        <div class="mode-grid" role="group" aria-label="本机角色">
+          <button type="button" class="mode-card" id="role-host" aria-pressed="true">
+            <span class="mode-icon host-icon" aria-hidden="true"><i class="pointer"></i></span>
+            <span><strong>主控端</strong><small>使用本机键鼠控制另一台电脑</small></span>
+            <span class="radio" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="mode-card" id="role-client" aria-pressed="false">
+            <span class="mode-icon receiver-icon" aria-hidden="true"><i class="mini-monitor"></i></span>
+            <span><strong>受控端</strong><small>接收另一台电脑的键盘和鼠标</small></span>
+            <span class="radio" aria-hidden="true"></span>
+          </button>
+        </div>
+      </section>
+
+      <div class="work-grid">
+        <section class="panel layout-panel" aria-labelledby="layout-title">
+          <div class="panel-heading">
+            <div>
+              <h2 id="layout-title">屏幕布局</h2>
+              <p>点击后可自由调整位置</p>
+            </div>
+            <span class="panel-icon" aria-hidden="true">
+              <span class="layout-icon"><i class="mini-monitor"></i><i class="mini-monitor"></i></span>
+            </span>
+          </div>
+          <button type="button" class="layout-launch" id="open-layout" aria-label="打开屏幕布局，点击后可自由调整位置" aria-haspopup="dialog">
+            <span class="topology" id="topology" aria-hidden="true"></span>
+          </button>
+        </section>
+
+        <section class="panel connection-panel" id="connection" tabindex="-1" aria-labelledby="connection-title">
+          <div class="panel-heading">
+            <div><h2 id="connection-title">连接设置</h2><p id="connection-description">让另一台电脑连接到本机</p></div>
+            <span class="panel-icon" aria-hidden="true">
+              <span class="link-badge" aria-hidden="true"><i></i><i></i></span>
+            </span>
+          </div>
+          <form id="connection-form">
+            <div class="connection-fields" id="host-fields">
+              <input id="port" type="hidden" value="24810">
+              <label for="host-address">本机地址</label>
+              <div class="field with-action">
+                <input id="host-address" readonly value="正在读取…">
+                <button type="button" class="copy-button" id="copy-address" aria-label="复制本机地址"><i class="copy-icon" aria-hidden="true"></i></button>
+              </div>
+              <label for="host-pairing">配对码</label>
+              <div class="field with-action">
+                <input id="host-pairing" type="text" readonly placeholder="启动主控后生成" autocomplete="off" spellcheck="false">
+                <button type="button" class="copy-button" id="copy-host-pairing" aria-label="复制配对码" disabled>
+                  <i class="copy-icon" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
+            <div class="connection-fields" id="client-fields" hidden>
+              <label for="address">主控地址</label>
+              <div class="field"><input id="address" type="text" placeholder="例如 192.168.1.20:24810" autocomplete="off" spellcheck="false"></div>
+              <label for="pairing">配对码</label>
+              <div class="field"><input id="pairing" type="text" placeholder="粘贴主控生成的配对码" autocomplete="off" spellcheck="false"></div>
+            </div>
+            <button id="connect-button" class="primary-button" type="submit">
+              <span id="connect-label">启动主控</span>
+              <span class="button-icon start-icon" id="connect-icon" aria-hidden="true"></span>
+            </button>
+          </form>
+          <p class="notice" id="notice" role="status" hidden></p>
+        </section>
+      </div>
+    </div>
+
+    <div id="keymap" hidden>
+      <section class="panel keymap-panel" aria-labelledby="keymap-title">
+        <div class="panel-heading">
+          <div>
+            <h2 id="keymap-title">Win / Mac 快捷键</h2>
+            <p id="keymap-description">默认映射复制、粘贴、剪切、撤销；跨系统远控时按主控端习惯触发</p>
+          </div>
+          <button type="button" class="keymap-add" id="open-keymap-add">新增映射</button>
+        </div>
+        <ul class="keymap-list" id="keymap-list" aria-label="键盘映射列表"></ul>
+        <div class="keymap-pager" id="keymap-pager">
+          <button type="button" class="keymap-page-button" id="keymap-prev" aria-label="上一页">上一页</button>
+          <span id="keymap-page-label">1 / 1</span>
+          <button type="button" class="keymap-page-button" id="keymap-next" aria-label="下一页">下一页</button>
+        </div>
+        <p class="notice" id="keymap-notice" role="status" hidden></p>
+      </section>
+    </div>
+  </main>
+
+  <dialog class="device-dialog keymap-add-dialog" id="keymap-add-dialog" aria-labelledby="keymap-add-title">
+    <div class="dialog-header">
+      <h2 id="keymap-add-title">新增键盘映射</h2>
+      <button type="button" class="close-button" id="close-keymap-add" aria-label="关闭">×</button>
+    </div>
+    <form id="keymap-add-form">
+      <label for="keymap-label-input">名称</label>
+      <div class="field">
+        <input id="keymap-label-input" type="text" maxlength="20" placeholder="例如 全选" autocomplete="off" spellcheck="false" required>
+      </div>
+      <div class="keymap-capture-row">
+        <div class="keymap-capture-side">
+          <span class="keymap-capture-label">Windows</span>
+          <button type="button" class="keymap-capture" id="keymap-win-capture">点击后按下快捷键</button>
+        </div>
+        <span class="keymap-capture-arrow" aria-hidden="true">↔</span>
+        <div class="keymap-capture-side">
+          <div class="keymap-capture-heading">
+            <span class="keymap-capture-label">macOS</span>
+            <button type="button" class="keymap-command" id="keymap-mac-command" aria-pressed="false"
+                    title="点击添加 Command，再按字母键">⌘ Command</button>
+          </div>
+          <button type="button" class="keymap-capture" id="keymap-mac-capture">点击后按下快捷键</button>
+        </div>
+      </div>
+      <p class="notice" id="keymap-add-error" role="alert" data-error="true" hidden></p>
+      <div class="layout-actions">
+        <button type="button" class="layout-cancel" id="cancel-keymap-add">取消</button>
+        <button type="submit" class="layout-apply" id="save-keymap-add">添加</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="device-dialog" id="device-name-dialog" aria-labelledby="device-name-title">
+    <div class="dialog-header">
+      <h2 id="device-name-title">修改本机名称</h2>
+      <button type="button" class="close-button" id="close-device-name" aria-label="关闭">×</button>
+    </div>
+    <form id="device-name-form">
+      <label for="device-name-input">设备名称</label>
+      <div class="field">
+        <input id="device-name-input" type="text" maxlength="160" autocomplete="off" spellcheck="false" required autofocus>
+      </div>
+      <p class="notice" id="device-name-error" role="alert" data-error="true" hidden></p>
+      <div class="layout-actions">
+        <button type="button" class="layout-cancel" id="cancel-device-name">取消</button>
+        <button type="submit" class="layout-apply" id="save-device-name">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="layout-dialog" id="layout-editor" aria-labelledby="layout-editor-title">
+    <div class="dialog-header">
+      <h2 id="layout-editor-title">屏幕布局</h2>
+      <button type="button" class="close-button" id="close-layout" aria-label="关闭">×</button>
+    </div>
+    <p class="layout-instructions" id="layout-instructions">连接另一台电脑后即可调整布局。</p>
+    <div class="topology editor-topology" id="editor-topology" role="group" aria-label="屏幕排列" aria-describedby="layout-instructions"></div>
+    <p class="notice" id="layout-error" role="status" data-error="true" hidden></p>
+    <div class="layout-actions" id="layout-actions" hidden>
+      <button type="button" class="layout-apply" id="apply-layout">应用布局</button>
+    </div>
+  </dialog>
+
+  <template id="screen-tile">
+    <span class="screen-tile-content">
+      <i aria-hidden="true"></i>
+      <strong></strong>
+      <small></small>
+    </span>
+  </template>
+
+  <dialog id="help">
+    <div class="dialog-header"><h2>权限与帮助</h2><button class="close-button" id="close-help" aria-label="关闭">×</button></div>
+    <div class="dialog-body">
+      <h3>首次连接</h3>
+      <p>在接有键鼠的一台电脑上启动主控。把本机地址和配对码填入另一台电脑的受控端，点击连接。布局以主控屏幕为基准。</p>
+      <h3>macOS 系统权限</h3>
+      <p>到「系统设置 → 隐私与安全性 → 设备控制和数据访问」打开 WowCursor 的开关。开关只对下一次启动生效，请完全退出 WowCursor 后再打开。</p>
+      <h3>Windows 应用权限</h3>
+      <p>若被控应用以管理员身份运行，普通权限运行的客户端可能无法向它发送输入。</p>
+      <h3>键盘映射</h3>
+      <p>Win 与 Mac 互相控制时，可为快捷键设置左右映射。新增时先点一侧录入框，再按下实际组合键（如 ⌘+C）。</p>
+    </div>
+  </dialog>
+</body>
+</html>

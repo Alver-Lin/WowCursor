@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 from hmac import compare_digest
 import json
+import logging
 from pathlib import Path
 import secrets
 import socket
@@ -20,7 +21,10 @@ import uvicorn
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
+from .clipboard import ClipboardSession, FRAME_LIMIT
+from .device_name import normalize_device_name
 from .input import Receiver, Router, Screen
+from .keymap import DEFAULT_KEYMAP, ChordMapper, enabled_mappings, normalize_keymap
 from .platforms.keys import WIN
 
 
@@ -181,7 +185,7 @@ class Outbox:
 
 
 class Relay:
-    def __init__(self, device_factory, hostname=None):
+    def __init__(self, device_factory, hostname=None, keymap=None):
         self.device_factory = device_factory
         self.hostname = (hostname or socket.gethostname().split(".")[0])[:80] or "WowCursor"
         self.os_name = None
@@ -198,6 +202,7 @@ class Relay:
         self.layout = None
         self.layout_session = None
         self.layout_updates = False
+        self.name_updates = False
         self.layout_reply = None
         self.server = None
         self.server_task = None
@@ -207,6 +212,11 @@ class Relay:
         self.connection = None
         self.connection_task = None
         self.operation = asyncio.Lock()
+        self.keymap = normalize_keymap(keymap if keymap is not None else DEFAULT_KEYMAP)
+        self.enabled_keymap = enabled_mappings(self.keymap)
+        self.key_mapper = ChordMapper()
+        self.clipboard_notice = None
+        self.clipboard_files = None
 
     def status(self):
         active = bool((self.router and self.router.active) or (self.receiver and self.receiver.active))
@@ -217,13 +227,62 @@ class Relay:
             "port": self.port, "edge": self.edge, "name": self.hostname, "os": self.os_name,
             "screen": {"width": screen.width, "height": screen.height} if screen else None,
             "layout": self.layout, "layout_session": self.layout_session,
+            "clipboard_notice": self.clipboard_notice,
             "layout_editable": bool(self.layout_session and (self.mode == "host" or self.layout_updates)),
             "pairing": f"wow1.{self.token}.{self.fingerprint}" if self.token else None,
+            "keymap": {
+                "mappings": [dict(item) for item in self.keymap.get("mappings", [])],
+            },
+        }
+
+    def update_keymap(self, keymap):
+        self.keymap = normalize_keymap(keymap)
+        self.enabled_keymap = enabled_mappings(self.keymap)
+        return {
+            "mappings": [dict(item) for item in self.keymap.get("mappings", [])],
         }
 
     def _info(self, device, screen):
         return {"version": API_VERSION, "name": self.hostname, "os": device.name,
                 "width": screen.width, "height": screen.height}
+
+    def _retain_clipboard_files(self, directory):
+        previous, self.clipboard_files = self.clipboard_files, directory
+        if previous:
+            try:
+                previous.cleanup()
+            except OSError:
+                # Explorer can still be finishing a paste from the previous batch.
+                logging.getLogger(__name__).warning("Previous clipboard files are still in use.")
+
+    def _clipboard_notice(self, message):
+        self.clipboard_notice = message
+
+    def _clipboard_session(self, device, handshake, host, send):
+        if handshake.get("clipboard_v1") is True and hasattr(device, "clipboard"):
+            return ClipboardSession(device.clipboard(), host, send,
+                                    self._retain_clipboard_files, self._clipboard_notice)
+        self.clipboard_notice = "两端都更新 WowCursor 后即可同步剪贴板。"
+        return None
+
+    async def update_name(self, name):
+        async with self.operation:
+            self.hostname = name
+            if not self.name_updates:
+                return
+            message = {"type": "name", "name": name}
+            if self.mode == "host" and self.outbox:
+                self.outbox.put(message)
+            elif self.mode == "client" and self.connection:
+                try:
+                    await self.connection.send(json.dumps(message))
+                except ConnectionClosed:
+                    pass
+
+    def _update_peer_name(self, message):
+        name = normalize_device_name(message.get("name"))
+        if name is not None and self.peer is not None:
+            self.peer = {**self.peer, "name": name}
 
     async def start_host(self, port, edge):
         async with self.operation:
@@ -247,7 +306,7 @@ class Relay:
                 lan.add_api_websocket_route("/share/v1", self._accept)
                 config = uvicorn.Config(
                     lan, ssl_certfile=str(cert), ssl_keyfile=str(key), ws="websockets-sansio",
-                    ws_max_size=4096, ws_ping_interval=3, ws_ping_timeout=3,
+                    ws_max_size=FRAME_LIMIT, ws_ping_interval=3, ws_ping_timeout=3,
                     log_level="warning", access_log=False, timeout_graceful_shutdown=1,
                 )
                 self.server = uvicorn.Server(config)
@@ -288,7 +347,7 @@ class Relay:
             self._apply_host_layout(edge, offset)
             return
         if self.mode != "client" or not self.layout_updates:
-            raise ValueError("当前连接无法从被控端调整布局。")
+            raise ValueError("当前连接无法从受控端调整布局。")
         if self.layout_reply:
             raise ValueError("正在应用布局，请稍候。")
 
@@ -310,8 +369,10 @@ class Relay:
                 reply.cancel()
 
     def _clear_layout(self):
+        self.clipboard_notice = None
         self.layout = self.layout_session = None
         self.layout_updates = False
+        self.name_updates = False
         if self.layout_reply:
             _, reply = self.layout_reply
             self.layout_reply = None
@@ -320,8 +381,17 @@ class Relay:
 
     def _send(self, message):
         outbox = self.outbox
-        if outbox:
-            self.loop.call_soon_threadsafe(outbox.put, message)
+        if not outbox:
+            return
+        peer = self.peer or {}
+        messages = self.key_mapper.translate(
+            message,
+            self.os_name,
+            peer.get("os"),
+            self.enabled_keymap,
+        )
+        for mapped in messages:
+            self.loop.call_soon_threadsafe(outbox.put, mapped)
 
     def _capture_failed(self):
         self.loop.call_soon_threadsafe(self._end_capture)
@@ -352,8 +422,10 @@ class Relay:
             target = peer_screen(peer)
             layout = screen_layout(self.router.screen, target, self.edge)
             outbox = self.outbox = Outbox()
+            self.name_updates = hello.get("name_updates") is True
             await ws.send_json({**self._info(self.device, self.router.screen),
-                                "layout_updates": True, "layout": layout})
+                                "layout_updates": True, "name_updates": True, "layout": layout,
+                                "clipboard_v1": hasattr(self.device, "clipboard")})
             if self.mode != "host" or outbox.closed:
                 return
             self.router.attach(target, layout["edge"], layout["offset"])
@@ -361,6 +433,8 @@ class Relay:
             self.layout = layout
             self.layout_session = secrets.token_hex(8)
             self.layout_updates = hello.get("layout_updates") is True
+
+            clipboard = self._clipboard_session(self.device, hello, True, ws.send_json)
 
             async def writer():
                 while True:
@@ -370,12 +444,21 @@ class Relay:
                     await ws.send_json(message)
 
             async def reader():
-                if not self.layout_updates:
+                if not (self.layout_updates or self.name_updates or clipboard):
                     await ws.receive()
                     return
                 while True:
                     message = json.loads(await ws.receive_text())
-                    if not isinstance(message, dict) or message.get("type") != "layout":
+                    if not isinstance(message, dict):
+                        return
+                    kind = message.get("type")
+                    if clipboard and kind == "clipboard":
+                        await clipboard.receive(message)
+                        continue
+                    if self.name_updates and kind == "name":
+                        self._update_peer_name(message)
+                        continue
+                    if not self.layout_updates or kind != "layout":
                         return
                     request = message.get("request")
                     if not isinstance(request, str) or len(request) != 16:
@@ -388,12 +471,16 @@ class Relay:
                         outbox.put({"type": "layout", "request": request, "error": str(error)})
 
             tasks = [asyncio.create_task(writer()), asyncio.create_task(reader())]
+            if clipboard:
+                tasks.append(asyncio.create_task(clipboard.watch()))
             try:
                 await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             finally:
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
+                if clipboard:
+                    clipboard.discard()
             try:
                 await ws.close()
             except (RuntimeError, OSError, WebSocketDisconnect):
@@ -427,13 +514,14 @@ class Relay:
                 context.verify_mode = ssl.CERT_NONE
                 session = await connect(
                     f"wss://{target}/share/v1", ssl=context, proxy=None, open_timeout=5,
-                    max_size=4096, ping_interval=3, ping_timeout=3, close_timeout=1,
+                    max_size=FRAME_LIMIT, ping_interval=3, ping_timeout=3, close_timeout=1,
                 )
                 cert = session.transport.get_extra_info("ssl_object").getpeercert(binary_form=True)
                 if not compare_digest(hashlib.sha256(cert).hexdigest(), fingerprint):
                     raise ValueError("证书指纹不匹配，请核对主控地址并重新复制配对码。")
                 await session.send(json.dumps({**self._info(device, receiver.screen),
-                                               "token": token, "layout_updates": True}))
+                                               "token": token, "layout_updates": True,
+                                               "name_updates": True, "clipboard_v1": hasattr(device, "clipboard")}))
                 reply = json.loads(await asyncio.wait_for(session.recv(), 5))
                 peer = peer_info(reply)
                 updates = reply.get("layout_updates") is True
@@ -442,23 +530,35 @@ class Relay:
                     raise ValueError("主控发送的屏幕布局无效。")
                 self.layout = screen_layout(peer_screen(peer), receiver.screen, layout.get("edge"), layout.get("offset"))
                 self.layout_updates = updates
+                self.name_updates = reply.get("name_updates") is True
                 self.layout_session = secrets.token_hex(8)
                 self.peer = peer
                 self.device, self.receiver, self.connection = device, receiver, session
                 self.os_name = device.name
                 self.mode = "client"
-                self.connection_task = asyncio.create_task(self._receive(session, receiver))
+
+                async def send_message(message):
+                    await session.send(json.dumps(message, ensure_ascii=False))
+
+                clipboard = self._clipboard_session(device, reply, False, send_message)
+                self.connection_task = asyncio.create_task(self._receive(session, receiver, clipboard))
             except (Exception, asyncio.CancelledError):
                 self.mode = "idle"
                 if session is not None:
                     await session.close()
                 raise
 
-    async def _receive(self, session, receiver):
+    async def _receive(self, session, receiver, clipboard):
+        watcher = asyncio.create_task(clipboard.watch()) if clipboard else None
         try:
             async for payload in session:
                 message = json.loads(payload)
-                if self.layout_updates and isinstance(message, dict) and message.get("type") == "layout":
+                kind = message.get("type") if isinstance(message, dict) else None
+                if clipboard and kind == "clipboard":
+                    await clipboard.receive(message)
+                elif self.name_updates and kind == "name":
+                    self._update_peer_name(message)
+                elif self.layout_updates and kind == "layout":
                     error = message.get("error")
                     if not isinstance(error, str):
                         if type(message.get("offset")) is not int:
@@ -476,6 +576,10 @@ class Relay:
         except (ValueError, RuntimeError, OSError) as error:
             self.error = str(error)
         finally:
+            if watcher:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
+                clipboard.discard()
             try:
                 receiver.release()
             except (RuntimeError, OSError) as error:
@@ -514,6 +618,7 @@ class Relay:
         self.server = self.server_task = self.identity = None
         self.connection = self.connection_task = self.receiver = None
         self.device = self.router = self.outbox = self.peer = None
+        self.key_mapper.reset()
         self._clear_layout()
         self.token = self.fingerprint = None
         self.mode = "idle"

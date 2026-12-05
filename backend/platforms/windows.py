@@ -1,8 +1,10 @@
 import ctypes as C
 from ctypes import wintypes as W
+import logging
 import threading
 
 from ..input import Screen
+from .windows_clipboard import WindowsClipboard
 from .keys import WIN, WIN_NAMES
 
 
@@ -10,8 +12,10 @@ _user = C.WinDLL("user32", use_last_error=True)
 _kernel = C.WinDLL("kernel32", use_last_error=True)
 _ulong_ptr = C.c_size_t
 _hook_proc = C.WINFUNCTYPE(C.c_ssize_t, C.c_int, C.c_size_t, C.c_ssize_t)
+_logger = logging.getLogger(__name__)
 _MARKER = 0x574F5743
 _CAPTURE = 0x8001
+_PARK_CURSOR = 0x8002
 
 
 class MouseHook(C.Structure):
@@ -60,9 +64,63 @@ _MOUSE_BUTTONS = {
     0x0207: (2, True), 0x0208: (2, False),
 }
 _MOUSE_FLAGS = [(0x02, 0x04), (0x08, 0x10), (0x20, 0x40), (0x80, 0x100), (0x80, 0x100)]
+# Virtual-key codes for modifiers. Scan-only SendInput sometimes fails to update
+# GetAsyncKeyState, which breaks Ctrl/⌘ chord injection on the controlled PC.
+_MODIFIER_VK = {
+    "ShiftLeft": 0xA0, "ShiftRight": 0xA1,
+    "ControlLeft": 0xA2, "ControlRight": 0xA3,
+    "AltLeft": 0xA4, "AltRight": 0xA5,
+    "MetaLeft": 0x5B, "MetaRight": 0x5C,
+}
+
+class _SystemCursor:
+    """Temporarily hide the desktop cursor from the input thread."""
+
+    def __init__(self):
+        self._magnification = None
+        self._hidden = False
+        try:
+            magnification = C.WinDLL("Magnification.dll", winmode=0x00000800)  # System32
+            magnification.MagInitialize.argtypes = []
+            magnification.MagInitialize.restype = W.BOOL
+            magnification.MagShowSystemCursor.argtypes = [W.BOOL]
+            magnification.MagShowSystemCursor.restype = W.BOOL
+            magnification.MagUninitialize.argtypes = []
+            magnification.MagUninitialize.restype = W.BOOL
+        except (OSError, AttributeError):
+            _logger.warning("Windows system cursor visibility API is unavailable.", exc_info=True)
+            return
+        if magnification.MagInitialize():
+            self._magnification = magnification
+        else:
+            _logger.warning("Windows system cursor visibility API failed to initialize.")
+
+    def hide(self):
+        if self._hidden:
+            return True
+        if self._magnification is not None:
+            self._hidden = bool(self._magnification.MagShowSystemCursor(False))
+            if not self._hidden:
+                _logger.warning("Windows did not hide the system cursor.")
+        return self._hidden
+
+    def show(self):
+        if self._hidden and self._magnification.MagShowSystemCursor(True):
+            self._hidden = False
+        return not self._hidden
+
+    def close(self):
+        if self._magnification is not None:
+            try:
+                self.show()
+            finally:
+                self._magnification.MagUninitialize()
+                self._magnification = None
+                self._hidden = False
 
 
 class WindowsDevice:
+    clipboard = WindowsClipboard
     name = "Windows"
 
     def __init__(self):
@@ -70,7 +128,7 @@ class WindowsDevice:
         self._thread_id = 0
         self._capture_request = None
         self._anchor = None
-        self._hidden = False
+        self._cursor = None
 
     def screen(self):
         _user.SetThreadDpiAwarenessContext(W.HANDLE(-4))  # Per-monitor aware V2
@@ -80,6 +138,9 @@ class WindowsDevice:
         return None
 
     def start(self, router, fail):
+        self._start_input_thread(router, fail)
+
+    def _start_input_thread(self, router=None, fail=None):
         ready = threading.Event()
         errors = []
 
@@ -89,26 +150,31 @@ class WindowsDevice:
                 if code >= 0:
                     info = C.cast(data, C.POINTER(MouseHook)).contents
                     if not info.flags & 1:
-                        if message == 0x0200:
+                        if router is None:
+                            self._cursor.show()
+                        elif message == 0x0200:
+                            if self._anchor is None:
+                                self._cursor.show()
                             x, y = info.point.x, info.point.y
                             ax, ay = self._anchor or (x, y)
                             if router.motion(x, y, x - ax, y - ay):
                                 return 1
-                        if message in _MOUSE_BUTTONS:
+                        elif message in _MOUSE_BUTTONS:
                             button, down = _MOUSE_BUTTONS[message]
                             if router.change("button", button, down):
                                 return 1
-                        if message in (0x020B, 0x020C):
+                        elif message in (0x020B, 0x020C):
                             button = 2 + ((info.data >> 16) & 0xFFFF)
                             if router.change("button", button, message == 0x020B):
                                 return 1
-                        if message in (0x020A, 0x020E):
+                        elif message in (0x020A, 0x020E):
                             value = C.c_short(info.data >> 16).value
                             if router.scroll(value if message == 0x020E else 0,
                                              value if message == 0x020A else 0):
                                 return 1
             except Exception:
-                fail()
+                if fail:
+                    fail()
             return _user.CallNextHookEx(None, code, message, data)
 
         @_hook_proc
@@ -119,7 +185,10 @@ class WindowsDevice:
                     if not info.flags & 0x10:
                         scan = info.scan | (0x100 if info.flags & 1 else 0)
                         key = WIN_NAMES.get(scan)
-                        if key and router.change("key", key, not bool(info.flags & 0x80)):
+                        down = not bool(info.flags & 0x80)
+                        # The hook sees physical transitions even when remote control
+                        # consumes them before Windows updates its local keyboard state.
+                        if key and router.change("key", key, down):
                             return 1
             except Exception:
                 fail()
@@ -131,16 +200,32 @@ class WindowsDevice:
             packet = W.MSG()
             _user.PeekMessageW(C.byref(packet), None, 0, 0, 0)
             module = _kernel.GetModuleHandleW(None)
-            mouse_hook = _user.SetWindowsHookExW(14, mouse, module, 0)
-            key_hook = _user.SetWindowsHookExW(13, keyboard, module, 0)
-            if not mouse_hook or not key_hook:
-                errors.append(C.WinError(C.get_last_error()))
-            ready.set()
+            mouse_hook = key_hook = None
             try:
-                if not errors:
-                    while _user.GetMessageW(C.byref(packet), None, 0, 0) > 0:
-                        if packet.message == _CAPTURE and self._capture_request:
-                            self._set_capture(*self._capture_request)
+                self._cursor = _SystemCursor()
+                mouse_hook = _user.SetWindowsHookExW(14, mouse, module, 0)
+                if not mouse_hook:
+                    raise C.WinError(C.get_last_error())
+                if router is not None:
+                    key_hook = _user.SetWindowsHookExW(13, keyboard, module, 0)
+                    if not key_hook:
+                        raise C.WinError(C.get_last_error())
+            except OSError as error:
+                errors.append(error)
+            finally:
+                ready.set()
+            try:
+                if errors:
+                    return
+                while _user.GetMessageW(C.byref(packet), None, 0, 0) > 0:
+                    if packet.message == _CAPTURE and self._capture_request:
+                        self._set_capture(*self._capture_request)
+                    elif packet.message == _PARK_CURSOR:
+                        if packet.wParam:
+                            self._cursor.hide()
+                        else:
+                            self._cursor.show()
+                    else:
                         _user.TranslateMessage(C.byref(packet))
                         _user.DispatchMessageW(C.byref(packet))
             finally:
@@ -148,9 +233,9 @@ class WindowsDevice:
                     _user.UnhookWindowsHookEx(mouse_hook)
                 if key_hook:
                     _user.UnhookWindowsHookEx(key_hook)
-                if self._hidden:
-                    _user.ShowCursor(True)
-                    self._hidden = False
+                if self._cursor:
+                    self._cursor.close()
+                    self._cursor = None
                 self._thread_id = 0
 
         self._thread = threading.Thread(target=run, name="win32-input", daemon=True)
@@ -176,10 +261,22 @@ class WindowsDevice:
 
     def _set_capture(self, active, x, y):
         self._anchor = (x, y) if active else None
-        _user.SetCursorPos(x, y)
-        if active != self._hidden:
-            _user.ShowCursor(not active)
-            self._hidden = active
+        if active:
+            self._cursor.hide()
+            _user.SetCursorPos(x, y)
+        else:
+            _user.SetCursorPos(x, y)
+            self._cursor.show()
+
+    def park_cursor(self):
+        if not self._thread_id:
+            self._start_input_thread()
+        if not _user.PostThreadMessageW(self._thread_id, _PARK_CURSOR, 1, 0):
+            raise C.WinError(C.get_last_error())
+
+    def restore_cursor(self):
+        if self._thread_id:
+            _user.PostThreadMessageW(self._thread_id, _PARK_CURSOR, 0, 0)
 
     @staticmethod
     def _send(packet):
@@ -203,9 +300,18 @@ class WindowsDevice:
 
     def key(self, key, down, repeat):
         code = WIN.get(key)
-        if code is not None:
-            flags = 0x08 | (0x01 if code & 0x100 else 0) | (0 if down else 0x02)
-            self._send(Input(1, InputData(key=KeyInput(0, code & 0xFF, flags, 0, _MARKER))))
+        if code is None:
+            return
+        scan = code & 0xFF
+        extended = bool(code & 0x100)
+        up = 0 if down else 0x02
+        vk = _MODIFIER_VK.get(key)
+        if vk is not None:
+            flags = (0x01 if extended else 0) | up
+            self._send(Input(1, InputData(key=KeyInput(vk, scan, flags, 0, _MARKER))))
+            return
+        flags = 0x08 | (0x01 if extended else 0) | up
+        self._send(Input(1, InputData(key=KeyInput(0, scan, flags, 0, _MARKER))))
 
     def scroll(self, x, y):
         if x:
