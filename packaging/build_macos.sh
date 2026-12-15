@@ -74,7 +74,17 @@ EOF
   rm -rf "$sign_tmp"
 fi
 security unlock-keychain -p "$sign_pass" "$sign_keychain"
-codesign --force --deep --sign "$sign_name" --keychain "$sign_keychain" "$app"
+# codesign only sees keychains in the user search list, even with --keychain.
+user_keychains=$(security list-keychains -d user | sed -E 's/^[[:space:]]*"|"$//g' | grep -vxF "$sign_keychain" || true)
+# shellcheck disable=SC2086
+security list-keychains -d user -s "$sign_keychain" $user_keychains >/dev/null
+sign_id=$(security find-identity -p codesigning "$sign_keychain" | sed -n 's/.*"\(WowCursor Local\)".*/\1/p' | head -1)
+if [ -z "$sign_id" ]; then
+  echo "codesigning identity missing in $sign_keychain" >&2
+  security find-identity -p codesigning "$sign_keychain" >&2 || true
+  exit 1
+fi
+codesign --force --deep --sign "$sign_id" --keychain "$sign_keychain" "$app"
 codesign --verify --deep --strict "$app"
 "$app/Contents/MacOS/WowCursor" --check-tls
 
