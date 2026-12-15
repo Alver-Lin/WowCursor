@@ -13,8 +13,8 @@ tests/      # 后端测试
 
 ## 安装客户端
 
-- Windows 10/11 x64：运行 `WowCursor-1.0.2-Windows-x64-Setup.exe`，安装后从开始菜单打开 WowCursor。安装包自带 Python。如果电脑缺少 WebView2，安装程序会联网安装。
-- Apple 芯片 Mac：打开 `WowCursor-1.0.2-macOS-arm64.pkg` 安装。安装程序会先清除旧版 WowCursor，再装入「应用程序」。共享键鼠时请给 WowCursor 授权。
+- Windows 10/11 x64：运行 `WowCursor-1.0.3-Windows-x64-Setup.exe`，安装后从开始菜单打开 WowCursor。安装包自带 Python。如果电脑缺少 WebView2，安装程序会联网安装。
+- Apple 芯片 Mac：打开 `WowCursor-1.0.3-macOS-arm64.pkg` 安装。安装程序会先清除旧版 WowCursor，再装入「应用程序」。共享键鼠时请给 WowCursor 授权。
 - 启动异常会写入 Windows 的 `%LOCALAPPDATA%\WowCursor\Logs\startup.log` 或 macOS 的 `~/Library/Logs/WowCursor/startup.log`。
 
 ## 从源码启动
@@ -36,6 +36,10 @@ tests/      # 后端测试
 4. 把鼠标推向两块屏幕相接的那一段边缘。反向移出目标屏幕即可返回，也可以在主控键盘同时按 Ctrl、Alt（Mac 上是 Option）和 Esc。点击「停止主控」或关闭窗口结束会话。
 
 在 Windows 新增键盘映射时，可在 macOS 一栏点击「⌘ Command」，再按字母键。例如按 A 即可录入 ⌘A。
+
+跨系统控制时，默认将复制、粘贴、剪切、撤销、全选、查找和保存的 Ctrl 组合与 Mac 的 ⌘ 组合双向转换。例如 Windows 主控的 Ctrl+A、Ctrl+F、Ctrl+S 分别触发 Mac 的 ⌘A、⌘F、⌘S。
+
+Windows 控制 Mac 时，单按 F1–F12 触发 Mac 的亮度、调度中心、聚焦搜索、听写、勿扰、播放和音量操作。若 Mac 开启了「将 F1、F2 等键用作标准功能键」，或按键时带有 Ctrl、Alt、Shift 或 Win，客户端会转发标准功能键。光标回到 Windows 后，按键交回 Windows 本机处理。
 
 两端都升级并重新连接后，在任一端新复制的文字、截图和本地文件都会同步到另一端。收到文件后，在 Finder 或资源管理器中打开目标文件夹并粘贴。大文件请等连接面板的接收提示消失后再粘贴。粘贴文件前保持接收端 WowCursor 打开。文件夹可先压缩再复制。若 macOS 弹出剪贴板访问提示，请允许 WowCursor 读取。
 

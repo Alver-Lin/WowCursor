@@ -310,7 +310,11 @@ class Relay:
                 lan = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
                 lan.add_api_websocket_route("/share/v1", self._accept)
                 config = uvicorn.Config(
-                    lan, ssl_certfile=str(cert), ssl_keyfile=str(key), ws="websockets-sansio",
+                    lan, ssl_certfile=str(cert), ssl_keyfile=str(key),
+                    # Uvicorn's default TLSv1 cipher group omits the AES-GCM suites
+                    # that modern OpenSSL clients offer when negotiating TLS 1.2.
+                    ssl_ciphers="ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES128-GCM-SHA256",
+                    ws="websockets-sansio",
                     ws_max_size=FRAME_LIMIT, ws_ping_interval=3, ws_ping_timeout=3,
                     log_level="warning", access_log=False, timeout_graceful_shutdown=1,
                 )
@@ -428,8 +432,11 @@ class Relay:
             layout = screen_layout(self.router.screen, target, self.edge)
             outbox = self.outbox = Outbox()
             self.name_updates = hello.get("name_updates") is True
-            await ws.send_json({**self._info(self.device, self.router.screen),
-                                "layout_updates": True, "name_updates": True, "layout": layout})
+            reply = {**self._info(self.device, self.router.screen),
+                     "layout_updates": True, "name_updates": True, "layout": layout}
+            if peer["os"] == "macOS" and hasattr(self.device, "wheel_scroll_lines"):
+                reply["wheel_scroll_lines"] = self.device.wheel_scroll_lines()
+            await ws.send_json(reply)
             if self.mode != "host" or outbox.closed:
                 return
             self.router.attach(target, layout["edge"], layout["offset"])
@@ -525,8 +532,13 @@ class Relay:
                     raise ValueError("证书指纹不匹配，请核对主控地址并重新复制配对码。")
                 await session.send(json.dumps({**self._info(device, receiver.screen),
                                                "token": token, "layout_updates": True, "name_updates": True}))
-                reply = json.loads(await asyncio.wait_for(session.recv(), 5))
+                try:
+                    reply = json.loads(await asyncio.wait_for(session.recv(), 5))
+                except asyncio.TimeoutError:
+                    raise ValueError("已连到主控，但主控未及时回应配对请求。请重启主控并重新复制配对码。") from None
                 peer = peer_info(reply)
+                if peer["os"] == "Windows" and hasattr(device, "set_host_scroll_lines"):
+                    device.set_host_scroll_lines(reply.get("wheel_scroll_lines"))
                 updates = reply.get("layout_updates") is True
                 layout = reply.get("layout") if updates else {"edge": "right"}
                 if not isinstance(layout, dict):

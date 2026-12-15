@@ -1,9 +1,11 @@
 import asyncio
 from contextlib import asynccontextmanager
+import errno
 import os
 from pathlib import Path
 import platform
 import secrets
+import ssl
 import subprocess
 import sys
 from threading import Thread
@@ -42,19 +44,8 @@ def _frontend_dir() -> Path:
 
 
 FRONTEND = _frontend_dir()
-DEV_ICON = Path(__file__).resolve().parent.parent / "packaging" / "icons" / "dev.png"
-
-
-def _is_release_build() -> bool:
-    # PyInstaller sets sys.frozen. The Windows package is a distlib launcher, so
-    # packaging/entry.py marks that process before this module is imported.
-    if getattr(sys, "frozen", False):
-        return True
-    return os.environ.get("WOWCURSOR_RELEASE") == "1"
-
-
-DEV_BUILD = not _is_release_build()
-APP_TITLE = "WowCursor · 开发" if DEV_BUILD else "WowCursor"
+APP_ICON = Path(__file__).resolve().parent.parent / "packaging" / "icons" / "app.png"
+APP_TITLE = "WowCursor"
 
 MAC_PERMISSION_PANES = {
     "accessibility": "com.apple.preference.security?Privacy_Accessibility",
@@ -119,7 +110,9 @@ def create_app(relay, local_token, name_path=None, keymap_file=None):
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifetime)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
-    addresses = local_addresses()
+    addresses = []
+    addresses_expire_at = -float("inf")
+    address_lock = None
     platform_name = {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, platform.system())
     try:
         screen = relay.device_factory().screen()
@@ -128,7 +121,14 @@ def create_app(relay, local_token, name_path=None, keymap_file=None):
         local_screen = None
     app.mount("/assets", StaticFiles(directory=FRONTEND), name="assets")
 
-    def state():
+    async def state(*, refresh_addresses=False):
+        nonlocal addresses, addresses_expire_at, address_lock
+        if address_lock is None:
+            address_lock = asyncio.Lock()
+        async with address_lock:
+            if refresh_addresses or time.monotonic() >= addresses_expire_at:
+                addresses = await asyncio.to_thread(local_addresses)
+                addresses_expire_at = time.monotonic() + 3
         status = relay.status()
         return {**status, "os": status["os"] or platform_name, "addresses": addresses,
                 "screen": status["screen"] or local_screen}
@@ -146,19 +146,11 @@ def create_app(relay, local_token, name_path=None, keymap_file=None):
 
     @app.get("/", response_class=HTMLResponse)
     async def index():
-        html = (FRONTEND / "index.html").read_text(encoding="utf-8").replace("__LOCAL_TOKEN__", local_token)
-        if DEV_BUILD:
-            html = html.replace("<title>WowCursor</title>", f"<title>{APP_TITLE}</title>", 1)
-            html = html.replace(
-                '<strong class="brand-name">WowCursor</strong>',
-                '<span class="brand-title"><span class="dev-badge" title="源码开发环境">DEV</span><strong class="brand-name">WowCursor</strong></span>',
-                1,
-            )
-        return html
+        return (FRONTEND / "index.html").read_text(encoding="utf-8").replace("__LOCAL_TOKEN__", local_token)
 
     @app.get("/api/status")
     async def status():
-        return state()
+        return await state()
 
     @app.post("/api/device-name")
     async def rename_device(options: NameRequest):
@@ -170,7 +162,7 @@ def create_app(relay, local_token, name_path=None, keymap_file=None):
         except OSError:
             raise HTTPException(500, "保存设备名称失败，请稍后重试。") from None
         await relay.update_name(name)
-        return state()
+        return await state()
 
     @app.post("/api/keymap")
     async def update_keymap(options: KeymapRequest):
@@ -193,7 +185,7 @@ def create_app(relay, local_token, name_path=None, keymap_file=None):
         except OSError:
             raise HTTPException(500, "保存键盘映射失败，请稍后重试。") from None
         relay.update_keymap(keymap)
-        return state()
+        return await state()
 
     @app.post("/api/host")
     async def start_host(options: HostRequest):
@@ -203,9 +195,12 @@ def create_app(relay, local_token, name_path=None, keymap_file=None):
             raise HTTPException(403, {"code": "input_monitoring_required", "message": str(error)}) from None
         except (ValueError, RuntimeError) as error:
             raise HTTPException(400, str(error)) from None
-        except OSError:
+        except OSError as error:
+            in_use = (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", errno.EADDRINUSE))
+            if error.errno in in_use or getattr(error, "winerror", None) in in_use:
+                raise HTTPException(409, f"端口 {options.port} 已被占用。如果同时打开了多个 WowCursor，请先停止另一个窗口的主控。") from None
             raise HTTPException(409, "无法启动主控。请检查端口是否被占用，或系统输入权限是否已开启。") from None
-        return state()
+        return await state(refresh_addresses=True)
 
     @app.post("/api/permissions/{permission}")
     def open_permission_settings(permission: str):
@@ -236,11 +231,25 @@ def create_app(relay, local_token, name_path=None, keymap_file=None):
             raise HTTPException(400, str(error)) from None
         except ConnectionClosed as error:
             code = error.rcvd.code if error.rcvd else None
-            messages = {4401: "配对码不正确，请重新复制。", 4409: "主控已有连接，或输入监听需要重新启动。"}
+            messages = {
+                4400: "主控无法识别配对请求，请确认两端使用兼容的 WowCursor 版本。",
+                4401: "配对码不正确，请重新复制。",
+                4409: "主控已有连接，或输入监听需要重新启动。",
+            }
             raise HTTPException(409, messages.get(code, "主控提前关闭了连接。")) from None
-        except (OSError, asyncio.TimeoutError, WebSocketException):
-            raise HTTPException(502, "无法连接主控，请检查地址、端口和两台电脑的局域网连接。") from None
-        return state()
+        except ConnectionRefusedError:
+            raise HTTPException(502, "主控端口拒绝连接。请确认主控已启动，并核对其显示的地址和端口。") from None
+        except (TimeoutError, asyncio.TimeoutError):
+            raise HTTPException(504, "连接主控超时。请检查主控端口是否可达，以及 VPN 或代理的 TUN 模式是否接管了局域网流量。") from None
+        except (ssl.SSLError, WebSocketException):
+            raise HTTPException(502, "与主控建立安全连接失败。请核对地址和端口，并确认两端使用兼容的 WowCursor 版本。") from None
+        except OSError as error:
+            code = getattr(error, "winerror", None) or error.errno
+            message = "无法连到主控。请检查地址、端口和两台电脑的局域网连接。"
+            if code is not None:
+                message += f" 系统网络错误码 {code}。"
+            raise HTTPException(502, message) from None
+        return await state()
 
     @app.post("/api/layout")
     async def layout(options: LayoutRequest):
@@ -248,12 +257,12 @@ def create_app(relay, local_token, name_path=None, keymap_file=None):
             await relay.update_layout(options.edge, options.offset, options.session)
         except ValueError as error:
             raise HTTPException(400, str(error)) from None
-        return state()
+        return await state()
 
     @app.post("/api/stop")
     async def stop():
         await relay.stop()
-        return state()
+        return await state()
 
     return app
 
@@ -427,6 +436,6 @@ def _open_desktop_ui(url):
         text_select=True,
     )
     start_kwargs = {}
-    if DEV_BUILD and DEV_ICON.is_file():
-        start_kwargs["icon"] = str(DEV_ICON)
+    if APP_ICON.is_file():
+        start_kwargs["icon"] = str(APP_ICON)
     webview.start(**start_kwargs)

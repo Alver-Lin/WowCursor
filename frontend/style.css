@@ -63,12 +63,6 @@ button:disabled, select:disabled { cursor: default; opacity: .68; }
   white-space: nowrap;
 }
 
-.brand-title {
-  position: relative;
-  display: inline-block;
-  padding-top: 5px;
-}
-
 .brand-name {
   display: block;
   font-size: 18px;
@@ -79,27 +73,6 @@ button:disabled, select:disabled { cursor: default; opacity: .68; }
   -webkit-text-stroke: 1.5px var(--ink);
   paint-order: stroke fill;
   text-shadow: 2px 2px 0 var(--ink);
-}
-
-.dev-badge {
-  position: absolute;
-  top: -1px;
-  right: -2px;
-  left: auto;
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 3px;
-  border: 1.5px solid var(--ink);
-  border-radius: 4px;
-  background: var(--memphis-green);
-  color: var(--ink);
-  font-size: 7px;
-  font-weight: 800;
-  letter-spacing: .04em;
-  line-height: 1.35;
-  box-shadow: 1px 1px 0 var(--ink);
 }
 
 .brand-icon {
@@ -162,68 +135,28 @@ nav { display: grid; gap: 9px; margin-top: 42px; }
 }
 
 .nav-icon {
-  position: relative;
-  display: inline-block;
+  display: inline-grid;
   flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
+  place-items: center;
 }
 
-.grid-icon::before {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 5px;
-  height: 5px;
-  border-radius: 1.5px;
-  background: currentColor;
-  box-shadow: 7px 0 currentColor, 0 7px currentColor, 7px 7px currentColor;
-  content: "";
+.nav-icon svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.45;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
-.link-icon::before, .link-icon::after {
-  position: absolute;
-  width: 9px;
-  height: 5px;
-  border: 1.5px solid currentColor;
-  border-radius: 6px;
-  transform: rotate(-44deg);
-  content: "";
-}
-
-.link-icon::before { top: 8px; left: 0; }
-.link-icon::after { top: 3px; left: 5px; }
-.help-icon {
-  border: 1.5px solid currentColor;
-  border-radius: 50%;
-  text-align: center;
-  font: 700 11px/13px system-ui;
-}
-
-.keyboard-icon {
-  border: 1.5px solid currentColor;
-  border-radius: 3px;
-}
-
-.keyboard-icon::before,
-.keyboard-icon::after {
-  position: absolute;
-  left: 2px;
-  right: 2px;
-  height: 1.5px;
-  background: currentColor;
-  content: "";
-}
-
-.keyboard-icon::before {
-  top: 3.5px;
-  box-shadow: 0 3px currentColor;
-}
-
-.keyboard-icon::after {
-  bottom: 2.5px;
-  left: 4px;
-  right: 4px;
+.nav-icon .nav-fill {
+  fill: currentColor;
+  stroke: none;
 }
 
 .local-device {

@@ -15,9 +15,9 @@
       <strong class="brand-name">WowCursor</strong>
     </div>
     <nav>
-      <button class="nav-button selected" id="workspace-nav" aria-current="page"><i class="nav-icon grid-icon" aria-hidden="true"></i>工作台</button>
-      <button class="nav-button" id="keymap-nav"><i class="nav-icon keyboard-icon" aria-hidden="true"></i>键盘映射</button>
-      <button class="nav-button" id="open-help"><i class="nav-icon help-icon" aria-hidden="true">?</i>权限与帮助</button>
+      <button class="nav-button selected" id="workspace-nav" aria-current="page"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 18 18"><g class="nav-fill"><rect x="1.5" y="1.5" width="6.2" height="6.2" rx="1.35"/><rect x="10.3" y="1.5" width="6.2" height="6.2" rx="1.35"/><rect x="1.5" y="10.3" width="6.2" height="6.2" rx="1.35"/><rect x="10.3" y="10.3" width="6.2" height="6.2" rx="1.35"/></g></svg></span>工作台</button>
+      <button class="nav-button" id="keymap-nav"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 18 18"><rect x="1" y="3.1" width="16" height="11.6" rx="1.8"/><g class="nav-fill"><rect x="2.55" y="4.85" width="2.05" height="1.55" rx=".35"/><rect x="5.2" y="4.85" width="2.05" height="1.55" rx=".35"/><rect x="7.85" y="4.85" width="2.05" height="1.55" rx=".35"/><rect x="10.5" y="4.85" width="2.05" height="1.55" rx=".35"/><rect x="13.15" y="4.85" width="2.05" height="1.55" rx=".35"/><rect x="3.4" y="7.2" width="2.05" height="1.55" rx=".35"/><rect x="6.05" y="7.2" width="2.05" height="1.55" rx=".35"/><rect x="8.7" y="7.2" width="2.05" height="1.55" rx=".35"/><rect x="11.35" y="7.2" width="2.05" height="1.55" rx=".35"/></g><path d="M5.15 11.15h7.7M5.15 11.15l1.25-1.05M5.15 11.15l1.25 1.05M12.85 11.15l-1.25-1.05M12.85 11.15l-1.25 1.05"/></svg></span>键盘映射</button>
+      <button class="nav-button" id="open-help"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 18 18"><path d="M9 1.45 15.15 3.55v4.85c0 3.45-2.45 5.75-6.15 7.3-3.7-1.55-6.15-3.85-6.15-7.3V3.55z"/><path d="M7.15 7.05a1.85 1.85 0 1 1 2.65 1.7c-.5.3-.85.75-.85 1.35"/><circle class="nav-fill" cx="9" cy="12.45" r=".72"/></svg></span>权限与帮助</button>
     </nav>
     <button type="button" class="local-device" id="edit-device-name" aria-label="修改本机名称" aria-haspopup="dialog" disabled>
       <i class="local-icon" aria-hidden="true"></i>
@@ -110,7 +110,7 @@
         <div class="panel-heading">
           <div>
             <h2 id="keymap-title">Win / Mac 快捷键</h2>
-            <p id="keymap-description">默认映射复制、粘贴、剪切、撤销；跨系统远控时按主控端习惯触发</p>
+            <p id="keymap-description">跨系统远控时，按主控端习惯使用下方已开启的快捷键</p>
           </div>
           <button type="button" class="keymap-add" id="open-keymap-add">新增映射</button>
         </div>

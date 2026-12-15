@@ -4,9 +4,6 @@ import sys
 import traceback
 from pathlib import Path
 
-# This file is the Windows installer entry point, not a source checkout.
-os.environ["WOWCURSOR_RELEASE"] = "1"
-
 
 def _ensure_stdio():
     if sys.stdout is None:

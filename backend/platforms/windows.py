@@ -16,6 +16,9 @@ _logger = logging.getLogger(__name__)
 _MARKER = 0x574F5743
 _CAPTURE = 0x8001
 _PARK_CURSOR = 0x8002
+_WM_MOUSEWHEEL = 0x020A
+_WM_MOUSEHWHEEL = 0x020E
+_SPI_GETWHEELSCROLLLINES = 0x0068
 
 
 class MouseHook(C.Structure):
@@ -55,6 +58,8 @@ _user.SendInput.argtypes = [W.UINT, C.POINTER(Input), C.c_int]
 _user.SendInput.restype = W.UINT
 _user.SetThreadDpiAwarenessContext.argtypes = [W.HANDLE]
 _user.SetThreadDpiAwarenessContext.restype = W.HANDLE
+_user.SystemParametersInfoW.argtypes = [W.UINT, W.UINT, W.LPVOID, W.UINT]
+_user.SystemParametersInfoW.restype = W.BOOL
 _kernel.GetModuleHandleW.argtypes = [W.LPCWSTR]
 _kernel.GetModuleHandleW.restype = W.HMODULE
 
@@ -137,6 +142,13 @@ class WindowsDevice:
     def require_permission(self, capture=False):
         return None
 
+    @staticmethod
+    def wheel_scroll_lines():
+        lines = W.UINT()
+        if _user.SystemParametersInfoW(_SPI_GETWHEELSCROLLLINES, 0, C.byref(lines), 0):
+            return lines.value
+        return None
+
     def start(self, router, fail):
         self._start_input_thread(router, fail)
 
@@ -149,7 +161,14 @@ class WindowsDevice:
             try:
                 if code >= 0:
                     info = C.cast(data, C.POINTER(MouseHook)).contents
-                    if not info.flags & 1:
+                    if router is not None and message in (_WM_MOUSEWHEEL, _WM_MOUSEHWHEEL):
+                        # Mouse software can inject wheel events. Ignore our own to avoid feedback.
+                        if info.extra != _MARKER:
+                            value = C.c_short(info.data >> 16).value
+                            x, y = (value, 0) if message == _WM_MOUSEHWHEEL else (0, value)
+                            if router.scroll(x, y):
+                                return 1
+                    elif not info.flags & 1:
                         if router is None:
                             self._cursor.show()
                         elif message == 0x0200:
@@ -166,11 +185,6 @@ class WindowsDevice:
                         elif message in (0x020B, 0x020C):
                             button = 2 + ((info.data >> 16) & 0xFFFF)
                             if router.change("button", button, message == 0x020B):
-                                return 1
-                        elif message in (0x020A, 0x020E):
-                            value = C.c_short(info.data >> 16).value
-                            if router.scroll(value if message == 0x020E else 0,
-                                             value if message == 0x020A else 0):
                                 return 1
             except Exception:
                 if fail:

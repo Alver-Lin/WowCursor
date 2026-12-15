@@ -53,7 +53,8 @@ function showNotice(id, message = "", isError = false) {
 }
 
 function hostAddress() {
-  return state.addresses.length ? `${state.addresses[0]}:${$("port").value}` : "";
+  const port = state.mode === "host" ? state.port : $("port").value;
+  return state.addresses.length ? `${state.addresses[0]}:${port}` : "";
 }
 
 function render() {
@@ -101,7 +102,7 @@ function render() {
   $("page-heading").textContent = page === "keymap" ? "键盘映射" : "选择本机角色";
   $("keymap-description").textContent = state.mode === "client"
     ? "当前由另一台电脑主控，请在主控端开启或修改快捷键映射"
-    : "默认映射复制、粘贴、剪切、撤销；跨系统远控时按主控端习惯触发";
+    : "跨系统远控时，按主控端习惯使用下方已开启的快捷键";
   renderKeymap();
   $("workspace").hidden = page !== "workspace";
   $("keymap").hidden = page !== "keymap";

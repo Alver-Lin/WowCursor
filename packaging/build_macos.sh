@@ -25,7 +25,7 @@ mkdir -p "$payload"
 app="$payload/WowCursor.app"
 ditto "$stage/bundle/WowCursor.app" "$app"
 
-# Ensure the release icon is the app icon (never the DEV badge asset).
+# Ensure the release icon is the app icon.
 if [ -f packaging/icons/app.icns ]; then
   mkdir -p "$app/Contents/Resources"
   cp packaging/icons/app.icns "$app/Contents/Resources/icon-windowed.icns"

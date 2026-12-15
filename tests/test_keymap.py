@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from pathlib import Path
@@ -19,7 +20,7 @@ except ImportError:  # Windows CI has no Quartz.
 
 
 class KeymapTest(unittest.TestCase):
-    def test_default_mappings_include_copy_paste_cut_undo(self):
+    def test_default_mappings_include_editing_shortcuts(self):
         keymap = normalize_keymap(None)
         self.assertEqual(
             [(item["label"], item["win"]["key"], item["mac"]["mods"]) for item in keymap["mappings"]],
@@ -28,12 +29,15 @@ class KeymapTest(unittest.TestCase):
                 ("粘贴", "KeyV", ["Meta"]),
                 ("剪切", "KeyX", ["Meta"]),
                 ("撤销", "KeyZ", ["Meta"]),
+                ("全选", "KeyA", ["Meta"]),
+                ("查找", "KeyF", ["Meta"]),
+                ("保存", "KeyS", ["Meta"]),
             ],
         )
 
     def test_migrates_legacy_formats(self):
         disabled = normalize_keymap({"swap_primary_modifier": False})
-        self.assertEqual(len(disabled["mappings"]), 4)
+        self.assertEqual(len(disabled["mappings"]), len(DEFAULT_KEYMAP["mappings"]))
         self.assertTrue(all(not item["enabled"] for item in disabled["mappings"]))
         legacy = normalize_keymap({"mappings": [
             {"id": "copy", "label": "复制", "key": "KeyC", "enabled": True},
@@ -41,7 +45,7 @@ class KeymapTest(unittest.TestCase):
         self.assertEqual(legacy["mappings"][0]["win"], {"mods": ["Control"], "key": "KeyC"})
         self.assertEqual(legacy["mappings"][0]["mac"], {"mods": ["Meta"], "key": "KeyC"})
 
-    def test_load_backfills_undo_for_older_keymap_files(self):
+    def test_load_backfills_defaults_for_legacy_keymap_files(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "keymap.json"
             path.write_text(
@@ -57,13 +61,30 @@ class KeymapTest(unittest.TestCase):
                 encoding="utf-8",
             )
             loaded = load_keymap(path)
-            self.assertEqual([item["id"] for item in loaded["mappings"]],
-                             ["copy", "paste", "cut", "undo"])
+            expected = ["copy", "paste", "cut", "undo", "select-all", "find", "save"]
+            self.assertEqual([item["id"] for item in loaded["mappings"]], expected)
             saved = save_keymap(path, loaded)
-            self.assertEqual(saved["version"], 2)
+            self.assertEqual(saved["version"], 3)
             again = load_keymap(path)
-            self.assertEqual([item["id"] for item in again["mappings"]],
-                             ["copy", "paste", "cut", "undo"])
+            self.assertEqual([item["id"] for item in again["mappings"]], expected)
+
+    def test_load_adds_new_defaults_without_overwriting_version_two_settings(self):
+        saved_copy = {**DEFAULT_KEYMAP["mappings"][0], "enabled": False}
+        custom = {
+            "id": "custom", "label": "自定义", "enabled": True,
+            "win": {"mods": ["Control"], "key": "KeyA"},
+            "mac": {"mods": ["Meta"], "key": "KeyK"},
+        }
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "keymap.json"
+            path.write_text(json.dumps({"version": 2, "mappings": [saved_copy, custom]}), encoding="utf-8")
+            loaded = load_keymap(path)
+            self.assertEqual(loaded["mappings"][:2], [saved_copy, custom])
+            self.assertEqual([item["id"] for item in loaded["mappings"]], ["copy", "custom", "find", "save"])
+
+            saved = {"mappings": loaded["mappings"][:-1]}
+            save_keymap(path, saved)
+            self.assertEqual(load_keymap(path), saved)
 
     def test_rejects_duplicate_chords(self):
         keymap = normalize_keymap({
@@ -191,13 +212,29 @@ class KeymapTest(unittest.TestCase):
                     return [(m["key"], m["down"]) for m in mapper.translate(event, host, peer, mappings)]
 
                 self.assertEqual(key(original), [])
-                self.assertEqual(key("KeyA"), [(original, True), ("KeyA", True)])
-                self.assertEqual(key("KeyA", False), [("KeyA", False)])
+                self.assertEqual(key("KeyB"), [(original, True), ("KeyB", True)])
+                self.assertEqual(key("KeyB", False), [("KeyB", False)])
                 self.assertEqual(key("KeyC"), [(original, False), (translated, True), ("KeyC", True)])
                 self.assertEqual(key("KeyC", False), [("KeyC", False), (translated, False)])
                 self.assertEqual(key("KeyV"), [(translated, True), ("KeyV", True)])
                 self.assertEqual(key("KeyV", False), [("KeyV", False), (translated, False)])
                 self.assertEqual(key(original, False), [])
+
+    def test_new_editing_shortcuts_translate_both_directions(self):
+        mappings = enabled_mappings(DEFAULT_KEYMAP)
+        for host, peer, source, target in (
+            ("Windows", "macOS", "ControlLeft", "MetaLeft"),
+            ("macOS", "Windows", "MetaLeft", "ControlLeft"),
+        ):
+            for key in ("KeyA", "KeyF", "KeyS"):
+                with self.subTest(host=host, key=key):
+                    mapper = ChordMapper()
+                    self.assertEqual(mapper.translate({"type": "key", "key": source, "down": True},
+                                                      host, peer, mappings), [])
+                    pressed = mapper.translate({"type": "key", "key": key, "down": True}, host, peer, mappings)
+                    released = mapper.translate({"type": "key", "key": key, "down": False}, host, peer, mappings)
+                    self.assertEqual([(event["key"], event["down"]) for event in pressed + released],
+                                     [(target, True), (key, True), (key, False), (target, False)])
 
     def test_custom_mapping_releases_same_key_after_settings_change(self):
         mapper = ChordMapper()

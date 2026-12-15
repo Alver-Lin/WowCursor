@@ -1,5 +1,5 @@
 import ctypes
-from functools import lru_cache
+from functools import lru_cache, partial
 import threading
 
 import Quartz as Q
@@ -11,6 +11,24 @@ from .keys import MAC, MAC_NAMES
 
 
 _MARKER = 0x574F5743
+_CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+_CURSOR_VISIBILITY_DELAY = 0.05
+_WHEEL_DELTA = 120
+_SCROLL_POINTS_PER_LINE = 10
+_WINDOWS_DEFAULT_SCROLL_LINES = 3
+_WINDOWS_SCROLL_PAGE = 0xFFFFFFFF
+_AUX_CONTROL_BUTTONS = 8  # NX_SUBTYPE_AUX_CONTROL_BUTTONS
+_AUXILIARY_FUNCTION_KEYS = {
+    "F1": 3, "F2": 2,  # Display brightness down / up
+    "F7": 20, "F8": 16, "F9": 19,  # Rewind, play/pause, fast forward
+    "F10": 7, "F11": 1, "F12": 0,  # Mute, volume down, volume up
+}
+_SYSTEM_FUNCTION_KEYCODES = {
+    "F3": 0xA0,  # Mission Control
+    "F4": 0xB1,  # Spotlight
+    "F5": 0xB0,  # Dictation / Siri
+    "F6": 0xB2,  # Do Not Disturb
+}
 _MOVES = (
     Q.kCGEventMouseMoved, Q.kCGEventLeftMouseDragged,
     Q.kCGEventRightMouseDragged, Q.kCGEventOtherMouseDragged,
@@ -31,6 +49,14 @@ _MODIFIER_SIBLING = {
     "MetaLeft": 0x10, "MetaRight": 0x08,
 }
 _DEVICE_MOD_BITS = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x2000
+_ARROW_KEYS = {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"}
+_ARROW_KEY_FLAGS = Q.kCGEventFlagMaskSecondaryFn | Q.kCGEventFlagMaskNumericPad
+
+
+def _wheel_points(delta):
+    # Match Quartz's default of 10 points per line. Round up so small deltas still scroll.
+    points = (abs(delta) * _SCROLL_POINTS_PER_LINE + _WHEEL_DELTA - 1) // _WHEEL_DELTA
+    return -points if delta < 0 else points
 
 
 def modifier_is_down(key, flags):
@@ -100,7 +126,7 @@ def _allow_background_cursor():
     # The public cursor APIs only affect foreground apps by default.
     # This optional WindowServer property applies to this process's connection.
     try:
-        graphics = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        graphics = ctypes.CDLL(_CORE_GRAPHICS)
         foundation = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
         connection = graphics._CGSDefaultConnection
         set_property = graphics.CGSSetConnectionProperty
@@ -122,6 +148,32 @@ def _allow_background_cursor():
             foundation.CFRelease(key)
 
 
+@lru_cache(maxsize=1)
+def _dock_cursor_control():
+    try:
+        graphics = ctypes.CDLL(_CORE_GRAPHICS)
+        connection = graphics._CGSDefaultConnection
+        override = graphics.CGSSetDockCursorOverride
+    except (OSError, AttributeError):
+        return None
+    connection.argtypes = []
+    connection.restype = ctypes.c_int
+    override.argtypes = [ctypes.c_int, ctypes.c_uint32]
+    override.restype = ctypes.c_int
+    return partial(override, connection())
+
+
+@lru_cache(maxsize=1)
+def _cursor_visibility():
+    try:
+        visible = ctypes.CDLL(_CORE_GRAPHICS).CGCursorIsVisible
+    except (OSError, AttributeError):
+        return None
+    visible.argtypes = []
+    visible.restype = ctypes.c_bool
+    return visible
+
+
 class MacDevice:
     clipboard = MacClipboard
     name = "macOS"
@@ -130,18 +182,29 @@ class MacDevice:
         self._tap = None
         self._runloop = None
         self._thread = None
+        self._cursor_timer = None
         self._hidden = False
+        self._dock_cursor_overridden = False
         self._parked = False
         self._associated = True
         self._anchor = (0, 0)
         self._buttons = {}
         self._mods = set()
+        self._system_function_keys = set()
         self._clicks = {}
         self._position = None
+        self._host_scroll_lines = 1
 
     def screen(self):
         rect = Q.CGDisplayBounds(Q.CGMainDisplayID())
         return Screen(int(rect.origin.x), int(rect.origin.y), int(rect.size.width), int(rect.size.height))
+
+    def set_host_scroll_lines(self, lines):
+        if type(lines) is not int or not 0 <= lines <= _WINDOWS_SCROLL_PAGE:
+            lines = _WINDOWS_DEFAULT_SCROLL_LINES
+        # Approximate a page using the display height. The window sets its own viewport.
+        page_lines = max(1, self.screen().height // _SCROLL_POINTS_PER_LINE)
+        self._host_scroll_lines = min(lines, page_lines)
 
     def require_permission(self, capture=False):
         if not ensure_accessibility():
@@ -152,6 +215,8 @@ class MacDevice:
     def start(self, router, fail):
         self.require_permission(capture=True)
         _allow_background_cursor()
+        _dock_cursor_control()
+        cursor_is_visible = _cursor_visibility()
         ready = threading.Event()
         errors = []
 
@@ -179,7 +244,7 @@ class MacDevice:
                 elif kind == Q.kCGEventScrollWheel:
                     x = number(event, Q.kCGScrollWheelEventDeltaAxis2)
                     y = number(event, Q.kCGScrollWheelEventDeltaAxis1)
-                    blocked = router.scroll(int(x) * 120, int(y) * 120)
+                    blocked = router.scroll(x * _WHEEL_DELTA, y * _WHEEL_DELTA)
                 elif kind in (Q.kCGEventKeyDown, Q.kCGEventKeyUp, Q.kCGEventFlagsChanged):
                     key = MAC_NAMES.get(number(event, Q.kCGKeyboardEventKeycode))
                     flags = Q.CGEventGetFlags(event)
@@ -200,7 +265,13 @@ class MacDevice:
                 fail()
                 return event
 
+        def check_cursor_once(timer, _info):
+            # Disarm before checking so the same timer can be reused on the next crossing.
+            Q.CFRunLoopRemoveTimer(Q.CFRunLoopGetCurrent(), timer, Q.kCFRunLoopDefaultMode)
+            self._refresh_captured_cursor(router, cursor_is_visible)
+
         def run():
+            timer = None
             try:
                 kinds = _MOVES + _MOUSE_DOWN + _MOUSE_UP + (
                     Q.kCGEventScrollWheel, Q.kCGEventKeyDown, Q.kCGEventKeyUp, Q.kCGEventFlagsChanged,
@@ -215,16 +286,27 @@ class MacDevice:
                 source = Q.CFMachPortCreateRunLoopSource(None, self._tap, 0)
                 self._runloop = Q.CFRunLoopGetCurrent()
                 Q.CFRunLoopAddSource(self._runloop, source, Q.kCFRunLoopDefaultMode)
+                if cursor_is_visible is not None:
+                    timer = Q.CFRunLoopTimerCreate(
+                        None, Q.CFAbsoluteTimeGetCurrent() + _CURSOR_VISIBILITY_DELAY,
+                        _CURSOR_VISIBILITY_DELAY, 0, 0, check_cursor_once, None,
+                    )
                 Q.CGEventTapEnable(self._tap, True)
+                self._cursor_timer = timer
             except Exception as error:
                 errors.append(error)
                 ready.set()
                 return
             ready.set()
-            Q.CFRunLoopRun()
-            Q.CFRunLoopRemoveSource(self._runloop, source, Q.kCFRunLoopDefaultMode)
-            Q.CFMachPortInvalidate(self._tap)
-            self._runloop = self._tap = None
+            try:
+                Q.CFRunLoopRun()
+            finally:
+                if timer is not None:
+                    Q.CFRunLoopTimerInvalidate(timer)
+                self._cursor_timer = None
+                Q.CFRunLoopRemoveSource(self._runloop, source, Q.kCFRunLoopDefaultMode)
+                Q.CFMachPortInvalidate(self._tap)
+                self._runloop = self._tap = None
 
         self._thread = threading.Thread(target=run, name="quartz-tap", daemon=True)
         self._thread.start()
@@ -291,31 +373,57 @@ class MacDevice:
     def _show_captured_cursor(self):
         if self._hidden and Q.CGDisplayShowCursor(Q.CGMainDisplayID()) == 0:
             self._hidden = False
+        if self._dock_cursor_overridden:
+            self._dock_cursor_overridden = _dock_cursor_control()(False) != 0
+
+    def _hide_captured_cursor(self):
+        dock_cursor_control = _dock_cursor_control()
+        if dock_cursor_control and not self._dock_cursor_overridden:
+            self._dock_cursor_overridden = dock_cursor_control(True) == 0
+        self._hidden = Q.CGDisplayHideCursor(Q.CGMainDisplayID()) == 0
+        if not self._hidden:
+            self._show_captured_cursor()
+
+    def _refresh_captured_cursor(self, router, cursor_is_visible):
+        with router.lock:
+            if not router.active or (self._hidden and not cursor_is_visible()):
+                return
+            if self._hidden:
+                # Balance the original hide before reasserting it.
+                if Q.CGDisplayShowCursor(Q.CGMainDisplayID()) != 0:
+                    return
+                self._hidden = False
+            self._hide_captured_cursor()
 
     def capture(self, active, x, y):
+        timer, runloop = self._cursor_timer, self._runloop
         if active:
             self._anchor = (x, y)
             self._associated = Q.CGAssociateMouseAndMouseCursorPosition(False) != 0
             if self._associated:
                 Q.CGWarpMouseCursorPosition(self._anchor)
             if not self._hidden:
-                self._hidden = Q.CGDisplayHideCursor(Q.CGMainDisplayID()) == 0
+                self._hide_captured_cursor()
+            if timer is not None and runloop is not None:
+                Q.CFRunLoopTimerSetNextFireDate(timer, Q.CFAbsoluteTimeGetCurrent() + _CURSOR_VISIBILITY_DELAY)
+                Q.CFRunLoopAddTimer(runloop, timer, Q.kCFRunLoopDefaultMode)
         else:
+            if timer is not None and runloop is not None:
+                Q.CFRunLoopRemoveTimer(runloop, timer, Q.kCFRunLoopDefaultMode)
             if not self._associated:
                 Q.CGAssociateMouseAndMouseCursorPosition(True)
                 self._associated = True
             Q.CGWarpMouseCursorPosition((x, y))
             self._show_captured_cursor()
 
-    def _post(self, event, flags=True):
+    def _post(self, event, flags=0):
         if event is None:
             return
-        if flags:
-            mask = 0
+        if flags is not None:
             for modifier in self._mods:
                 family, device = _MODIFIERS[modifier]
-                mask |= family | device
-            Q.CGEventSetFlags(event, mask)
+                flags |= family | device
+            Q.CGEventSetFlags(event, flags)
         Q.CGEventSetIntegerValueField(event, Q.kCGEventSourceUserData, _MARKER)
         Q.CGEventPost(Q.kCGHIDEventTap, event)
 
@@ -354,6 +462,14 @@ class MacDevice:
         code = MAC.get(key)
         if code is None:
             return
+        if key in _AUXILIARY_FUNCTION_KEYS or key in _SYSTEM_FUNCTION_KEYCODES:
+            if down and not repeat and not self._mods and not self._use_standard_function_keys():
+                self._system_function_keys.add(key)
+            if key in self._system_function_keys:
+                if not down:
+                    self._system_function_keys.remove(key)
+                self._post_system_function_key(key, down, repeat)
+                return
         if key in _MODIFIERS:
             if down:
                 self._mods.add(key)
@@ -362,7 +478,46 @@ class MacDevice:
         event = Q.CGEventCreateKeyboardEvent(None, code, down)
         if repeat and event is not None:
             Q.CGEventSetIntegerValueField(event, Q.kCGKeyboardEventAutorepeat, 1)
-        self._post(event)
+        # WindowServer matches shortcuts such as switching Spaces against these arrow flags.
+        self._post(event, flags=_ARROW_KEY_FLAGS if key in _ARROW_KEYS else 0)
+
+    @staticmethod
+    def _use_standard_function_keys():
+        from Foundation import NSUserDefaults
+
+        return NSUserDefaults.standardUserDefaults().boolForKey_("com.apple.keyboard.fnState")
+
+    def _post_system_function_key(self, key, down, repeat):
+        if key in _SYSTEM_FUNCTION_KEYCODES:
+            event = Q.CGEventCreateKeyboardEvent(None, _SYSTEM_FUNCTION_KEYCODES[key], down)
+            if event is not None:
+                Q.CGEventSetFlags(event, Q.kCGEventFlagMaskSecondaryFn | Q.kCGEventFlagMaskNonCoalesced)
+                if down and repeat:
+                    Q.CGEventSetIntegerValueField(event, Q.kCGKeyboardEventAutorepeat, 1)
+            self._post(event, flags=None)
+            return
+
+        from AppKit import NSEvent, NSEventTypeSystemDefined
+
+        state = 0x0A00 if down else 0x0B00
+        data = (_AUXILIARY_FUNCTION_KEYS[key] << 16) | state | int(down and repeat)
+        event = NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(
+            NSEventTypeSystemDefined, (0, 0), state, 0, 0, None, _AUX_CONTROL_BUTTONS, data, -1,
+        )
+        self._post(event.CGEvent(), flags=None)
 
     def scroll(self, x, y):
-        self._post(Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitLine, 2, round(y / 120), round(x / 120)))
+        # The Windows line setting applies to unmodified vertical scrolling.
+        vertical = y if self._mods else y * self._host_scroll_lines
+        if not (x or vertical):
+            return
+        if x % _WHEEL_DELTA or (vertical and y % _WHEEL_DELTA):
+            unit = Q.kCGScrollEventUnitPixel
+            dx, dy = _wheel_points(x), _wheel_points(vertical)
+        else:
+            unit = Q.kCGScrollEventUnitLine
+            dx, dy = x // _WHEEL_DELTA, vertical // _WHEEL_DELTA
+        event = Q.CGEventCreateScrollWheelEvent(None, unit, 2, dy, dx)
+        if event is not None and self._position is not None:
+            Q.CGEventSetLocation(event, self._position)
+        self._post(event)

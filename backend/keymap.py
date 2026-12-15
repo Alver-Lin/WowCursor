@@ -29,17 +29,24 @@ def _chord(mods, key):
     return {"mods": list(mods), "key": key}
 
 
+_EDITING_DEFAULTS = (
+    {"id": "select-all", "label": "全选", "win": _chord(["Control"], "KeyA"), "mac": _chord(["Meta"], "KeyA"), "enabled": True},
+    {"id": "find", "label": "查找", "win": _chord(["Control"], "KeyF"), "mac": _chord(["Meta"], "KeyF"), "enabled": True},
+    {"id": "save", "label": "保存", "win": _chord(["Control"], "KeyS"), "mac": _chord(["Meta"], "KeyS"), "enabled": True},
+)
+
 DEFAULT_MAPPINGS = (
     {"id": "copy", "label": "复制", "win": _chord(["Control"], "KeyC"), "mac": _chord(["Meta"], "KeyC"), "enabled": True},
     {"id": "paste", "label": "粘贴", "win": _chord(["Control"], "KeyV"), "mac": _chord(["Meta"], "KeyV"), "enabled": True},
     {"id": "cut", "label": "剪切", "win": _chord(["Control"], "KeyX"), "mac": _chord(["Meta"], "KeyX"), "enabled": True},
     {"id": "undo", "label": "撤销", "win": _chord(["Control"], "KeyZ"), "mac": _chord(["Meta"], "KeyZ"), "enabled": True},
+    *_EDITING_DEFAULTS,
 )
 
 DEFAULT_KEYMAP = {
     "mappings": [dict(item) for item in DEFAULT_MAPPINGS],
 }
-_KEYMAP_VERSION = 2
+_KEYMAP_VERSION = 3
 
 
 def normalize_chord(value):
@@ -140,13 +147,15 @@ def keymap_path():
     return base / "WowCursor" / "keymap.json"
 
 
-def _backfill_defaults(mappings):
+def _backfill_defaults(mappings, defaults):
     """Add newer built-in chords that older keymap files did not include."""
     result = [dict(item) for item in mappings]
     seen_ids = {item["id"] for item in result}
     seen_win = {chord_signature(item["win"]) for item in result}
     seen_mac = {chord_signature(item["mac"]) for item in result}
-    for item in DEFAULT_MAPPINGS:
+    for item in defaults:
+        if len(result) >= _MAPPINGS_MAX:
+            break
         if item["id"] in seen_ids:
             continue
         win_sig = chord_signature(item["win"])
@@ -167,8 +176,10 @@ def load_keymap(path):
         return {"mappings": [dict(item) for item in DEFAULT_MAPPINGS]}
     keymap = normalize_keymap(data)
     version = data.get("version") if isinstance(data, dict) else None
-    if not isinstance(version, int) or version < _KEYMAP_VERSION:
-        keymap = {"mappings": _backfill_defaults(keymap["mappings"])}
+    if not isinstance(version, int) or version < 2:
+        keymap["mappings"] = _backfill_defaults(keymap["mappings"], DEFAULT_MAPPINGS)
+    elif version == 2:
+        keymap["mappings"] = _backfill_defaults(keymap["mappings"], _EDITING_DEFAULTS)
     return keymap
 
 

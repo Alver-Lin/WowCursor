@@ -2,10 +2,13 @@ import asyncio
 import json
 from pathlib import Path
 import ssl
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import Mock, patch
 
 from websockets.asyncio.client import connect
 
+from backend.app import HostRequest, create_app
 from backend.input import Screen
 from backend.relay import Relay, decode_pairing, listener_socket
 
@@ -81,6 +84,28 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(router.motion(99, 50, 49, 0))
         return router
 
+    async def test_start_host_refreshes_the_address_after_a_network_change(self):
+        await self.host.stop()
+        with TemporaryDirectory() as directory:
+            app = create_app(self.host, "local", Path(directory) / "name", Path(directory) / "keymap")
+            routes = {route.path: route.endpoint for route in app.routes if route.path.startswith("/api/")}
+            with patch("backend.app.local_addresses", side_effect=[["192.168.1.20"], ["172.20.41.142"]]):
+                self.assertEqual((await routes["/api/status"]())["addresses"], ["192.168.1.20"])
+                started = await routes["/api/host"](HostRequest(port=self.port))
+                self.assertEqual(started["addresses"], ["172.20.41.142"])
+                self.assertEqual((await routes["/api/status"]())["addresses"], started["addresses"])
+
+    async def test_windows_host_shares_its_scroll_lines_with_the_mac_client(self):
+        self.host_device.name = "Windows"
+        self.host_device.wheel_scroll_lines = Mock(return_value=5)
+        self.client_device.name = "macOS"
+        self.client_device.set_host_scroll_lines = Mock()
+
+        await self.connect()
+
+        self.host_device.wheel_scroll_lines.assert_called_once_with()
+        self.client_device.set_host_scroll_lines.assert_called_once_with(5)
+
     async def test_cross_screen_and_disconnect_releases_input(self):
         await self.connect()
         self.assertEqual(self.client.peer["name"], "controller")
@@ -107,10 +132,15 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
         await self.connect()
         router = self.enter_remote()
         await until(lambda: self.client.status()["active"])
+        self.assertTrue(router.change("key", "F4", True))
+        self.assertTrue(router.change("key", "F4", False))
+        await until(lambda: ("key", "F4", False, False) in self.client_device.actions)
         self.assertTrue(router.motion(50, 50, -5, 0))
         await until(lambda: not self.client.status()["active"])
         self.assertFalse(router.active)
         self.assertIn(("capture", False, 91, 50), self.host_device.actions)
+        self.assertFalse(router.change("key", "F4", True))
+        self.assertFalse(router.change("key", "F4", False))
         self.assertFalse(router.motion(99, 50, 8, 0))
 
     async def test_cursor_switches_on_each_crossing_and_restores_on_stop(self):
@@ -186,6 +216,21 @@ class RelayTest(unittest.IsolatedAsyncioTestCase):
             await self.connect(f"wow1.{token}.{alternate}{fingerprint[1:]}")
         self.assertIsNone(self.host.peer)
         self.assertEqual(self.client.mode, "idle")
+
+    async def test_tls_12_aes_gcm_client_can_pair(self):
+        token, _ = decode_pairing(self.host.status()["pairing"])
+        cert = Path(self.host.identity.name) / "certificate.pem"
+        context = ssl.create_default_context(cafile=str(cert))
+        context.check_hostname = False
+        context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_2
+        context.set_ciphers("ECDHE-ECDSA-AES128-GCM-SHA256")
+        async with connect(f"wss://127.0.0.1:{self.port}/share/v1", ssl=context, proxy=None) as client:
+            await client.send(json.dumps({
+                "version": 1, "os": "Windows", "name": "receiver", "width": 200, "height": 50,
+                "token": token,
+            }))
+            reply = json.loads(await asyncio.wait_for(client.recv(), 2))
+            self.assertEqual(reply["name"], "controller")
 
     async def test_device_names_update_without_reconnecting(self):
         await self.connect()
