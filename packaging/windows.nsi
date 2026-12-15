@@ -64,7 +64,7 @@ Section
         Sleep 500
     RMDir /r "$INSTDIR"
     SetOutPath "$INSTDIR"
-    File /r "${PAYLOAD}/*"
+    File /r "${PAYLOAD}\*.*"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     !ifdef APPICON
       File /oname=app.ico "${APPICON}"

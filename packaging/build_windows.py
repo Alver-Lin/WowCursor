@@ -90,18 +90,25 @@ def build(args, work):
     bootstrapper = args.webview2_setup or (work / "MicrosoftEdgeWebview2Setup.exe")
     if args.webview2_setup is None:
         download(BOOTSTRAPPER, bootstrapper)
+    if not any(path.is_file() for path in payload.rglob("*")):
+        raise RuntimeError(f"Windows payload is empty: {payload}")
     outfile = ROOT / f"dist/WowCursor-{ver}-Windows-x64-Setup.exe"
     outfile.parent.mkdir(exist_ok=True)
     switch = "/" if os.name == "nt" else "-"
+
+    def nsis_path(path: Path) -> str:
+        # NSIS on Windows expects backslashes; mixed separators break File /r wildcards.
+        return str(path.resolve()).replace("/", "\\")
+
     cmd = [
-        "makensis", f"{switch}V2", f"{switch}DPAYLOAD={payload}",
-        f"{switch}DBOOTSTRAPPER={bootstrapper.resolve()}",
-        f"{switch}DOUTPUT={work / outfile.name}",
+        "makensis", f"{switch}V2", f"{switch}DPAYLOAD={nsis_path(payload)}",
+        f"{switch}DBOOTSTRAPPER={nsis_path(bootstrapper)}",
+        f"{switch}DOUTPUT={nsis_path(work / outfile.name)}",
         f"{switch}DVERSION={ver}",
         str(ROOT / "packaging/windows.nsi"),
     ]
     if APP_ICON.is_file():
-        cmd.insert(-1, f"{switch}DAPPICON={APP_ICON.resolve()}")
+        cmd.insert(-1, f"{switch}DAPPICON={nsis_path(APP_ICON)}")
     subprocess.run(cmd, check=True)
     shutil.copy2(work / outfile.name, outfile)
     print(outfile)

@@ -21,7 +21,7 @@ jobs:
             $env:PATH += ";${env:ProgramFiles(x86)}\NSIS"
           }
           if (!(Get-Command makensis -ErrorAction SilentlyContinue)) {
-            choco install nsis -y
+            choco install nsis --version=3.10.0 -y
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           python packaging/build_windows.py
